@@ -15,11 +15,11 @@ By combining structured industrial telemetry pipelines, causal graph modeling, e
 CausalTwin/
 ├── backend/
 │   ├── data/           # Industrial telemetry schema, validation, and synthetic SCM data generator
-│   ├── causal/         # Reference DAG, validation, PC-Stable discovery, SCM do()-interventions, ATE & bootstrap CIs
+│   ├── causal/         # Reference DAG, validation, PC-Stable discovery, SCM do()-interventions, counterfactuals, diagnosis, ATE & bootstrap CIs
 │   ├── experiments/    # Simulation, benchmarking, and evaluation harnesses (planned)
-│   └── api/            # FastAPI service layer (planned)
-├── dashboard/          # Interactive visualization and operator interface (planned)
-├── tests/              # Automated unit, integration, and end-to-end test suite
+│   └── api/            # FastAPI REST service layer & dashboard static host
+├── dashboard/          # Interactive dark industrial analytics dashboard (HTML/CSS/JS + Plotly)
+├── tests/              # Automated unit, integration, API, and end-to-end test suite
 ├── docs/               # Architecture, ground truth, discovery, intervention, and audit documentation
 ├── .gitignore
 ├── README.md
@@ -47,6 +47,20 @@ pip install -r requirements.txt
 .venv/bin/pytest
 ```
 
+### Running the Backend & Interactive Dashboard
+
+Start the FastAPI backend (which also serves the interactive dashboard at `http://127.0.0.1:8000/`):
+
+```bash
+.venv/bin/uvicorn backend.api.app:app --host 127.0.0.1 --port 8000 --reload
+```
+
+Optional: if you prefer serving `dashboard/` separately on port `3000`:
+
+```bash
+python3 -m http.server 3000 --directory dashboard
+```
+
 ## Documentation
 
 - [Project Scope](docs/PROJECT_SCOPE.md) — System definition, objectives, architecture boundaries, and milestone roadmap.
@@ -59,5 +73,5 @@ pip install -r requirements.txt
 
 ## Current Status
 
-- **Implemented & Verified:** Synthetic industrial SCM data generator & schema validation (`backend/data`), reference DAG & validation (`backend/causal/graph.py`, `backend/causal/validation.py`), observational PC-Stable causal discovery (`backend/causal/independence.py`, `backend/causal/discovery.py`), and `do(X = x)` intervention & ATE/bootstrap CI engine (`backend/causal/intervention.py`, `backend/causal/effects.py`).
-- **Not Yet Implemented (Planned):** Unit-level counterfactual abduction (`Abduction -> Action -> Prediction` for observed machine records), failure diagnosis & recommendation engine, FastAPI REST endpoints (`backend/api`), experimental benchmark harnesses (`backend/experiments`), and operator dashboard (`dashboard`).
+- **Implemented & Verified:** Synthetic industrial SCM data generator & schema validation (`backend/data`), reference DAG & validation (`backend/causal/graph.py`, `backend/causal/validation.py`), observational PC-Stable causal discovery (`backend/causal/independence.py`, `backend/causal/discovery.py`), `do(X = x)` intervention & ATE/bootstrap CI engine (`backend/causal/intervention.py`, `backend/causal/effects.py`), Pearl 3-step unit-level counterfactual engine (`backend/causal/counterfactual.py`), failure diagnosis & recommendation engine (`backend/causal/diagnosis.py`), FastAPI REST API (`backend/api`), and interactive Plotly dashboard (`dashboard/`).
+- **Not Yet Implemented (Planned):** Experimental benchmark harnesses (`backend/experiments`).

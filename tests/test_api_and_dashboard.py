@@ -1,0 +1,256 @@
+"""Tests for Pearl 3-step counterfactuals, failure diagnosis, FastAPI endpoints, and dashboard serving."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+from urllib.parse import urlsplit
+
+import pytest
+
+from backend.api.app import create_app
+from backend.causal.counterfactual import run_counterfactual
+from backend.causal.diagnosis import (
+    diagnose_failure_drivers,
+    diagnose_machine,
+    recommend_interventions,
+)
+from backend.causal.intervention import InterventionError
+from backend.data.generator import generate_industrial_dataset
+from backend.data.schema import REQUIRED_COLUMNS
+
+
+def _asgi_request(
+    app: Any,
+    method: str,
+    url_path: str,
+    payload: dict[str, Any] | None = None,
+) -> tuple[int, bytes, dict[str, str]]:
+    """Invoke a FastAPI ASGI app in-process without requiring httpx or socket binding."""
+    parsed = urlsplit(url_path)
+    body_bytes = json.dumps(payload).encode("utf-8") if payload is not None else b""
+    headers = [(b"host", b"testserver")]
+    if payload is not None:
+        headers.append((b"content-type", b"application/json"))
+        headers.append((b"content-length", str(len(body_bytes)).encode("ascii")))
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method.upper(),
+        "scheme": "http",
+        "path": parsed.path,
+        "raw_path": parsed.path.encode("ascii"),
+        "query_string": parsed.query.encode("ascii"),
+        "headers": headers,
+        "client": ("127.0.0.1", 12345),
+        "server": ("testserver", 80),
+    }
+
+    sent = False
+    done_event = asyncio.Event()
+
+    async def receive() -> dict[str, Any]:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": body_bytes, "more_body": False}
+        await done_event.wait()
+        return {"type": "http.disconnect"}
+
+    status_code = 500
+    resp_headers: dict[str, str] = {}
+    chunks: list[bytes] = []
+
+    async def send(message: dict[str, Any]) -> None:
+        nonlocal status_code
+        if message["type"] == "http.response.start":
+            status_code = int(message["status"])
+            for k, v in message.get("headers", []):
+                resp_headers[k.decode("latin-1").lower()] = v.decode("latin-1")
+        elif message["type"] == "http.response.body":
+            chunks.append(message.get("body", b""))
+            if not message.get("more_body", False):
+                done_event.set()
+
+    asyncio.run(app(scope, receive, send))
+    return status_code, b"".join(chunks), resp_headers
+
+
+def _api_json(
+    app: Any,
+    method: str,
+    url_path: str,
+    payload: dict[str, Any] | None = None,
+) -> tuple[int, dict[str, Any]]:
+    status, raw, _ = _asgi_request(app, method, url_path, payload)
+    return status, (json.loads(raw.decode("utf-8")) if raw else {})
+
+
+def test_pearl_counterfactual_abduction_action_prediction() -> None:
+    """Counterfactual preserves abducted noise, keeps upstream invariant, and shifts downstream."""
+    df = generate_industrial_dataset(n_samples=1_000, seed=42)
+    failed_row = df.loc[df["failure"] == 1].iloc[0]
+    obs = {col: float(failed_row[col]) for col in REQUIRED_COLUMNS}
+
+    cf = run_counterfactual(obs, {"lubrication_level": 0.95}, n_mc_samples=1_000, seed=42)
+    assert cf.model_source == "reference_scm"
+    assert cf.factual_failure == 1
+    assert cf.counterfactual["lubrication_level"] == 0.95
+    # Upstream roots must remain unchanged
+    for col in ("machine_age", "maintenance_quality", "operating_pressure"):
+        assert cf.sensor_deltas[col] == 0.0
+        assert col in cf.unaffected_variables
+    # Uncertainty interval is properly ordered
+    assert 0.0 <= cf.counterfactual_prob_ci_lower <= cf.counterfactual_failure_prob <= cf.counterfactual_prob_ci_upper <= 1.0
+
+    # Invalid counterfactual inputs raise InterventionError
+    with pytest.raises(InterventionError):
+        run_counterfactual(obs, {"temperature": 999.0})
+    with pytest.raises(InterventionError):
+        run_counterfactual(obs, {})
+
+
+def test_failure_diagnosis_and_recommendations() -> None:
+    """Diagnosis distinguishes observational vs causal evidence and recommendations rank interventions."""
+    df = generate_industrial_dataset(n_samples=1_500, seed=42)
+    report = diagnose_failure_drivers(df, top_k_alerts=5)
+    assert report.sample_size == 1_500
+    assert len(report.drivers) == 6
+    assert len(report.high_risk_alerts) == 5
+
+    maint_driver = next(d for d in report.drivers if d.variable == "maintenance_quality")
+    assert not maint_driver.is_direct_causal_parent
+    assert maint_driver.is_indirect_causal_ancestor
+
+    row0 = {col: float(df.iloc[0][col]) for col in REQUIRED_COLUMNS}
+    diag0 = diagnose_machine(row0, row_index=0)
+    assert set(diag0.logit_contributions.keys()) == {
+        "temperature",
+        "vibration",
+        "operating_pressure",
+        "lubrication_level",
+        "machine_age",
+    }
+
+    _, ranked = recommend_interventions(n_samples=1_000, seed=42, n_bootstrap=100)
+    assert len(ranked) == 6
+    assert [r.rank for r in ranked] == [1, 2, 3, 4, 5, 6]
+    assert ranked[0].risk_reduction_pct >= ranked[-1].risk_reduction_pct
+
+
+def test_api_and_dashboard_end_to_end() -> None:
+    """Verify dashboard assets and every API endpoint through the real FastAPI ASGI stack."""
+    app = create_app()
+
+    # 1. Dashboard static assets load
+    for path in ("/", "/styles.css", "/app.js"):
+        status, body, _ = _asgi_request(app, "GET", path)
+        assert status == 200
+        assert len(body) > 100
+
+    # 2. Health, schema, and empty overview state
+    status, health = _api_json(app, "GET", "/api/health")
+    assert status == 200 and health["status"] == "ok" and not health["has_dataset"]
+
+    status, schema = _api_json(app, "GET", "/api/schema")
+    assert status == 200 and len(schema["columns"]) == 7
+
+    status, ov_empty = _api_json(app, "GET", "/api/overview")
+    assert status == 200 and not ov_empty["has_dataset"]
+
+    # 3. Generate synthetic dataset
+    status, gen = _api_json(
+        app,
+        "POST",
+        "/api/data/generate",
+        {"n_samples": 1_000, "seed": 42, "failure_intercept": -1.65},
+    )
+    assert status == 200 and gen["status"] == "validated"
+    assert gen["summary"]["n_samples"] == 1_000
+
+    # 4. Overview populated & preview works
+    status, ov = _api_json(app, "GET", "/api/overview")
+    assert status == 200 and ov["has_dataset"] and len(ov["high_risk_alerts"]) > 0
+
+    status, prev = _api_json(app, "GET", "/api/data/preview?offset=0&limit=10")
+    assert status == 200 and len(prev["rows"]) == 10
+
+    # 5. CSV upload validation (invalid CSV rejected with 400)
+    status, err = _api_json(
+        app,
+        "POST",
+        "/api/data/upload",
+        {"csv_content": "temperature,vibration\n50.0,2.0\n", "filename": "bad.csv"},
+    )
+    assert status == 400 and "Missing required columns" in err["detail"]
+
+    # 6. Reference graph & PC-Stable observational discovery
+    status, ref = _api_json(app, "GET", "/api/graph/reference")
+    assert status == 200 and ref["provenance"] == "reference" and len(ref["edges"]) == 16
+
+    status, disc = _api_json(
+        app,
+        "POST",
+        "/api/graph/discover",
+        {"alpha": 0.01, "test_name": "spearman_fisher_z"},
+    )
+    assert status == 200 and disc["provenance"] == "estimated"
+    assert "evaluation_against_reference" in disc
+
+    # 7. Failure diagnosis & per-machine diagnosis
+    status, diag = _api_json(app, "GET", "/api/diagnosis")
+    assert status == 200 and len(diag["drivers"]) == 6
+
+    top_row = diag["high_risk_alerts"][0]["row_index"]
+    status, mdiag = _api_json(app, "GET", f"/api/diagnosis/machine/{top_row}")
+    assert status == 200 and mdiag["row_index"] == top_row
+
+    status, _ = _api_json(app, "GET", "/api/diagnosis/machine/999999")
+    assert status == 404
+
+    # 8. Intervention simulation & invalid input rejection
+    status, eff = _api_json(
+        app,
+        "POST",
+        "/api/interventions/simulate",
+        {"interventions": {"temperature": 65.0}, "n_samples": 1_000, "n_bootstrap": 100, "seed": 42},
+    )
+    assert status == 200 and eff["ate"] < 0.0 and eff["unaffected_max_abs_diff"] == 0.0
+
+    status, bad_int = _api_json(
+        app,
+        "POST",
+        "/api/interventions/simulate",
+        {"interventions": {"temperature": 999.0}, "n_samples": 1_000, "n_bootstrap": 100},
+    )
+    assert status == 400 and "outside valid physical range" in bad_int["detail"]
+
+    status, comp = _api_json(
+        app,
+        "POST",
+        "/api/interventions/compare",
+        {"n_samples": 1_000, "n_bootstrap": 100, "seed": 42},
+    )
+    assert status == 200 and len(comp["effects"]) == 6
+
+    # 9. Counterfactual endpoint
+    status, cf = _api_json(
+        app,
+        "POST",
+        "/api/counterfactual",
+        {"row_index": top_row, "interventions": {"lubrication_level": 0.95}, "n_mc_samples": 500},
+    )
+    assert status == 200 and cf["row_index"] == top_row
+    assert cf["counterfactual"]["lubrication_level"] == 0.95
+
+    # 10. Recommendations endpoint
+    status, recs = _api_json(
+        app,
+        "POST",
+        "/api/recommendations",
+        {"n_samples": 1_000, "n_bootstrap": 100, "seed": 42},
+    )
+    assert status == 200 and len(recs["recommendations"]) == 6

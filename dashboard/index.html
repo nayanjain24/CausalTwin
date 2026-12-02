@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CausalTwin — Industrial Causal Failure Analytics</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-title"><span class="brand-mark"></span>CausalTwin</div>
+        <div class="brand-sub">Industrial Causal Failure System</div>
+      </div>
+
+      <nav class="nav-list" aria-label="Dashboard sections">
+        <button class="nav-btn active" data-section="overview">
+          <span>Overview</span><span class="nav-code">A</span>
+        </button>
+        <button class="nav-btn" data-section="data">
+          <span>Data Analysis</span><span class="nav-code">B</span>
+        </button>
+        <button class="nav-btn" data-section="graph">
+          <span>Causal Graph</span><span class="nav-code">C</span>
+        </button>
+        <button class="nav-btn" data-section="diagnosis">
+          <span>Failure Diagnosis</span><span class="nav-code">D</span>
+        </button>
+        <button class="nav-btn" data-section="interventions">
+          <span>Intervention Simulator</span><span class="nav-code">E</span>
+        </button>
+        <button class="nav-btn" data-section="counterfactual">
+          <span>Counterfactual Analysis</span><span class="nav-code">F</span>
+        </button>
+        <button class="nav-btn" data-section="recommendations">
+          <span>Recommendations</span><span class="nav-code">G</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="status-pill" id="api-status-pill">
+          <span class="status-dot" id="api-status-dot"></span>
+          <span id="api-status-text">Checking API…</span>
+        </div>
+        <div class="status-pill" id="dataset-status-pill">
+          <span class="status-dot" id="dataset-status-dot"></span>
+          <span id="dataset-status-text">No dataset loaded</span>
+        </div>
+        <div class="api-url-label" id="api-url-display"></div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <div>
+          <h1 class="page-title" id="page-title">Overview</h1>
+          <p class="page-subtitle" id="page-subtitle">Fleet telemetry health, high-risk machine alerts, and live analysis state.</p>
+        </div>
+        <div class="topbar-meta">
+          <span class="badge" id="active-source-badge">Dataset: None</span>
+          <button class="btn small" id="refresh-health-btn" type="button">Refresh Status</button>
+        </div>
+      </header>
+
+      <div id="global-error" class="banner error hidden" role="alert"></div>
+      <div id="global-loading" class="loading-bar" aria-live="polite">Running backend calculation…</div>
+
+      <!-- A. OVERVIEW -->
+      <section id="section-overview" class="section-view active">
+        <div id="overview-empty" class="empty-state">
+          <h3>No Industrial Dataset Loaded</h3>
+          <p>Generate a synthetic fleet from the documented Structural Causal Model or upload a validated CSV dataset to populate live metrics.</p>
+          <div class="btn-row" style="justify-content:center; margin-top:14px;">
+            <button class="btn primary" id="quick-generate-btn" type="button">Generate Default Fleet (5,000 machines)</button>
+            <button class="btn" data-jump="data" type="button">Open Data Analysis</button>
+          </div>
+        </div>
+
+        <div id="overview-content" class="hidden">
+          <div class="kpi-grid" id="overview-kpis"></div>
+
+          <div class="grid-2">
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Machine Health Tier Distribution</h2>
+                <span class="badge reference">reference_scm risk</span>
+              </div>
+              <div id="chart-overview-health" class="chart-box"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Latest Analysis Status &amp; Fleet Means</h2>
+              </div>
+              <div id="overview-status-table"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">High-Risk Machine Alerts</h2>
+              <span class="badge danger" id="overview-alert-count">0 alerts</span>
+            </div>
+            <p class="panel-note">Ranked by deterministic reference-SCM structural failure probability. Select a machine to inspect its structural diagnosis or run a Pearl counterfactual.</p>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Row ID</th>
+                    <th>Est. P(F=1)</th>
+                    <th>Observed F</th>
+                    <th>Risk Tier</th>
+                    <th>Primary Driver</th>
+                    <th>Temp (°C)</th>
+                    <th>Vib (mm/s)</th>
+                    <th>Lub</th>
+                    <th>Press (bar)</th>
+                    <th>Active Thresholds</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="overview-alerts-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- B. DATA ANALYSIS -->
+      <section id="section-data" class="section-view">
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Generate Synthetic Industrial Dataset</h2>
+              <span class="badge reference">IndustrialSCM</span>
+            </div>
+            <p class="panel-note">Samples i.i.d. observations from the documented 7-variable nonlinear SCM and validates all physical bounds.</p>
+            <form id="generate-form">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="gen-samples">Sample Size (30 – 50,000)</label>
+                  <input id="gen-samples" type="number" min="30" max="50000" value="5000" required />
+                </div>
+                <div class="field">
+                  <label for="gen-seed">Random Seed</label>
+                  <input id="gen-seed" type="number" value="42" required />
+                </div>
+                <div class="field">
+                  <label for="gen-intercept">Failure Intercept</label>
+                  <input id="gen-intercept" type="number" step="0.05" min="-10" max="10" value="-1.65" required />
+                </div>
+              </div>
+              <button class="btn primary" type="submit">Generate &amp; Validate Dataset</button>
+            </form>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Upload &amp; Validate CSV Dataset</h2>
+              <span class="badge">Schema Checked</span>
+            </div>
+            <p class="panel-note">Requires exact 7 columns: <code>temperature, vibration, lubrication_level, operating_pressure, maintenance_quality, machine_age, failure</code>. No NaN/inf or out-of-range values.</p>
+            <div class="field" style="margin-bottom:10px;">
+              <label for="csv-file-input">Select CSV File</label>
+              <input id="csv-file-input" type="file" accept=".csv,text/csv" />
+            </div>
+            <div class="btn-row">
+              <button class="btn primary" id="upload-csv-btn" type="button">Upload &amp; Validate CSV</button>
+            </div>
+            <div id="data-validation-feedback" class="banner hidden" style="margin-top:12px;"></div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Machine Observations Preview</h2>
+            <div class="btn-row">
+              <label style="font-size:12px; color:var(--text-secondary); display:flex; align-items:center; gap:6px;">
+                <input type="checkbox" id="preview-only-failures" /> Failures only
+              </label>
+              <button class="btn small" id="preview-prev-btn" type="button">Prev</button>
+              <span class="badge" id="preview-page-info">0 / 0</span>
+              <button class="btn small" id="preview-next-btn" type="button">Next</button>
+            </div>
+          </div>
+          <div id="data-preview-empty" class="empty-state">
+            <p>Generate or upload a dataset above to inspect validated machine observations.</p>
+          </div>
+          <div id="data-preview-table-wrap" class="table-wrap hidden">
+            <table>
+              <thead>
+                <tr>
+                  <th>Row ID</th>
+                  <th>Temp (°C)</th>
+                  <th>Vib (mm/s)</th>
+                  <th>Lub</th>
+                  <th>Press (bar)</th>
+                  <th>Maint</th>
+                  <th>Age (yr)</th>
+                  <th>Failure</th>
+                  <th>Est. Risk</th>
+                </tr>
+              </thead>
+              <tbody id="data-preview-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- C. CAUSAL GRAPH -->
+      <section id="section-graph" class="section-view">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Causal Structure Explorer</h2>
+            <div class="btn-row">
+              <button class="btn primary" id="graph-mode-ref" type="button">Reference Ground-Truth DAG</button>
+              <button class="btn" id="graph-mode-est" type="button">Estimated CPDAG (PC-Stable)</button>
+            </div>
+          </div>
+
+          <div id="discovery-controls" class="hidden" style="margin-bottom:14px; padding-top:10px; border-top:1px solid var(--border-subtle);">
+            <div class="form-grid">
+              <div class="field">
+                <label for="disc-test">Conditional Independence Test</label>
+                <select id="disc-test">
+                  <option value="spearman_fisher_z">spearman_fisher_z (rank partial corr)</option>
+                  <option value="pearson_fisher_z">pearson_fisher_z (linear-Gaussian)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="disc-alpha">Significance Level (α)</label>
+                <input id="disc-alpha" type="number" step="0.005" min="0.001" max="0.2" value="0.01" />
+              </div>
+              <div class="field" style="justify-content:flex-end;">
+                <button class="btn primary" id="run-discovery-btn" type="button">Run PC-Stable Discovery</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="graph-provenance-banner" class="banner info"></div>
+          <div id="chart-causal-graph" class="chart-box tall"></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Relationship &amp; Variable Explanations</h2>
+            </div>
+            <div class="field" style="margin-bottom:10px;">
+              <label for="graph-node-select">Inspect Variable</label>
+              <select id="graph-node-select"></select>
+            </div>
+            <div id="graph-node-explanation" class="explanation-box">Select a variable to view its causal parents, children, and mechanisms.</div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title" id="graph-detail-title">Edge Catalogue / Discovery Audit</h2>
+            </div>
+            <div id="graph-detail-content"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- D. FAILURE DIAGNOSIS -->
+      <section id="section-diagnosis" class="section-view">
+        <div id="diagnosis-empty" class="empty-state">
+          <h3>Dataset Required for Failure Diagnosis</h3>
+          <p>Load or generate a dataset to compute observational associations, causal driver roles, and per-machine failure risk decompositions.</p>
+        </div>
+
+        <div id="diagnosis-content" class="hidden">
+          <div class="banner warning" id="diagnosis-methodology-banner"></div>
+
+          <div class="grid-2">
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Failure Drivers: Association vs. Causal Evidence</h2>
+                <span class="badge estimated">Distinct Evidence</span>
+              </div>
+              <div id="chart-diagnosis-drivers" class="chart-box"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <h2 class="panel-title">Individual Machine Diagnosis</h2>
+                <span class="badge reference">reference_scm</span>
+              </div>
+              <div class="btn-row" style="margin-bottom:12px;">
+                <div class="field" style="width:160px;">
+                  <label for="diag-row-index">Machine Row Index</label>
+                  <input id="diag-row-index" type="number" min="0" value="0" />
+                </div>
+                <button class="btn primary" id="run-machine-diag-btn" type="button" style="margin-top:18px;">Diagnose Machine</button>
+              </div>
+              <div id="machine-diag-summary"></div>
+              <div id="chart-machine-diag" class="chart-box" style="min-height:260px;"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Driver Evidence Table</h2>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Variable</th>
+                    <th>Spearman r (Obs)</th>
+                    <th>Partial r (Obs)</th>
+                    <th>Causal Role (Reference DAG)</th>
+                    <th>Polarity</th>
+                    <th>Physical Mechanism</th>
+                  </tr>
+                </thead>
+                <tbody id="diagnosis-drivers-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- E. INTERVENTION SIMULATOR -->
+      <section id="section-interventions" class="section-view">
+        <div class="grid-sidebar-split">
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Configure do(X = x)</h2>
+              <span class="badge reference">Pearl Graph Surgery</span>
+            </div>
+            <p class="panel-note">Enable one or more intervenable levers. Unchecked variables remain governed by their natural structural equations.</p>
+            <div id="intervention-levers"></div>
+
+            <div class="form-grid" style="margin-top:12px;">
+              <div class="field">
+                <label for="int-samples">Simulation Samples</label>
+                <input id="int-samples" type="number" min="200" max="25000" value="5000" />
+              </div>
+              <div class="field">
+                <label for="int-bootstrap">Bootstrap Resamples</label>
+                <input id="int-bootstrap" type="number" min="50" max="2000" value="300" />
+              </div>
+              <div class="field">
+                <label for="int-seed">Seed</label>
+                <input id="int-seed" type="number" value="42" />
+              </div>
+            </div>
+
+            <div class="btn-row">
+              <button class="btn primary" id="run-intervention-btn" type="button">Simulate Intervention</button>
+              <button class="btn" id="run-compare-btn" type="button">Compare Standard Scenarios</button>
+            </div>
+          </div>
+
+          <div>
+            <div id="intervention-empty" class="empty-state">
+              <h3>Configure an Intervention to Simulate</h3>
+              <p>Select one or more variables on the left and click <strong>Simulate Intervention</strong> to compute paired baseline vs. <code>do(X = x)</code> failure probabilities, ATE, relative risk reduction, and 95% bootstrap confidence intervals.</p>
+            </div>
+
+            <div id="intervention-results" class="hidden">
+              <div class="kpi-grid" id="intervention-kpis"></div>
+
+              <div id="intervention-obs-contrast" class="banner warning hidden"></div>
+
+              <div class="grid-2">
+                <div class="panel">
+                  <div class="panel-header">
+                    <h2 class="panel-title">Baseline vs. Interventional Failure Probability</h2>
+                  </div>
+                  <div id="chart-intervention-prob" class="chart-box"></div>
+                </div>
+                <div class="panel">
+                  <div class="panel-header">
+                    <h2 class="panel-title">Downstream Propagation &amp; Invariance</h2>
+                  </div>
+                  <div id="intervention-propagation"></div>
+                </div>
+              </div>
+            </div>
+
+            <div id="intervention-comparison-panel" class="panel hidden">
+              <div class="panel-header">
+                <h2 class="panel-title">Scenario Comparison (Paired Bootstrap 95% CI)</h2>
+              </div>
+              <div id="chart-intervention-compare" class="chart-box"></div>
+              <div class="table-wrap" style="margin-top:14px;">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Scenario</th>
+                      <th>Intervention</th>
+                      <th>Baseline P(F=1)</th>
+                      <th>do() P(F=1)</th>
+                      <th>ATE (95% CI)</th>
+                      <th>Rel. Risk Reduction (95% CI)</th>
+                    </tr>
+                  </thead>
+                  <tbody id="intervention-compare-body"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- F. COUNTERFACTUAL ANALYSIS -->
+      <section id="section-counterfactual" class="section-view">
+        <div id="cf-empty-dataset" class="empty-state">
+          <h3>Dataset Required to Select a Machine Observation</h3>
+          <p>Generate or upload a dataset in <strong>Data Analysis</strong> first, then select any machine row to run Pearl's 3-step counterfactual (Abduction → Action → Prediction).</p>
+        </div>
+
+        <div id="cf-workspace" class="grid-sidebar-split hidden">
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Counterfactual Query</h2>
+              <span class="badge reference">Abduction → Action → Prediction</span>
+            </div>
+
+            <div class="field" style="margin-bottom:10px;">
+              <label for="cf-row-index">Machine Row Index</label>
+              <input id="cf-row-index" type="number" min="0" value="0" />
+            </div>
+            <div class="btn-row" style="margin-bottom:14px;">
+              <button class="btn small" id="cf-pick-failed-btn" type="button">Pick High-Risk / Failed Machine</button>
+            </div>
+
+            <div class="field" style="margin-bottom:10px;">
+              <label for="cf-var-select">Hypothetical Intervention Variable</label>
+              <select id="cf-var-select"></select>
+            </div>
+            <div class="field" style="margin-bottom:10px;">
+              <label for="cf-var-value">Hypothetical Value <span id="cf-var-bounds" class="lever-range"></span></label>
+              <input id="cf-var-value" type="number" step="0.05" value="0.90" />
+            </div>
+            <div class="field" style="margin-bottom:14px;">
+              <label for="cf-mc-samples">Posterior MC Draws (200 – 10,000)</label>
+              <input id="cf-mc-samples" type="number" min="200" max="10000" value="2000" />
+            </div>
+
+            <button class="btn primary" id="run-cf-btn" type="button">Run Counterfactual Analysis</button>
+          </div>
+
+          <div>
+            <div id="cf-result-empty" class="empty-state">
+              <h3>Ready for Counterfactual Query</h3>
+              <p>Choose a machine observation and a hypothetical intervention on the left to compare factual vs. counterfactual outcomes while holding abducted exogenous noise fixed.</p>
+            </div>
+
+            <div id="cf-results" class="hidden">
+              <div class="kpi-grid" id="cf-kpis"></div>
+              <div id="cf-censoring-warning" class="banner warning hidden"></div>
+
+              <div class="grid-2">
+                <div class="panel">
+                  <div class="panel-header">
+                    <h2 class="panel-title">Factual vs. Counterfactual Failure Probability</h2>
+                  </div>
+                  <div id="chart-cf-prob" class="chart-box"></div>
+                </div>
+                <div class="panel">
+                  <div class="panel-header">
+                    <h2 class="panel-title">Factual vs. Counterfactual Sensor States</h2>
+                  </div>
+                  <div class="table-wrap">
+                    <table>
+                      <thead>
+                        <tr>
+                          <th>Variable</th>
+                          <th>Factual</th>
+                          <th>Counterfactual</th>
+                          <th>Delta</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody id="cf-sensors-body"></tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              <div class="panel">
+                <div class="panel-header">
+                  <h2 class="panel-title">Abducted Noise, Assumptions &amp; Uncertainty</h2>
+                </div>
+                <div id="cf-assumptions-box"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- G. RECOMMENDATIONS -->
+      <section id="section-recommendations" class="section-view">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Ranked Intervention Recommendations</h2>
+            <div class="btn-row">
+              <div class="field" style="width:130px;">
+                <input id="rec-samples" type="number" min="200" max="25000" value="5000" aria-label="Simulation samples" />
+              </div>
+              <button class="btn primary" id="run-rec-btn" type="button">Compute Ranked Recommendations</button>
+            </div>
+          </div>
+          <div id="rec-caveat" class="banner warning hidden"></div>
+          <div id="rec-empty" class="empty-state">
+            <h3>Compute Evidence-Based Intervention Rankings</h3>
+            <p>Evaluates supported <code>do(X = x)</code> actions via the reference SCM with paired bootstrap 95% confidence intervals and documents operational limitations.</p>
+          </div>
+          <div id="rec-content" class="hidden">
+            <div id="chart-recommendations" class="chart-box"></div>
+            <div class="table-wrap" style="margin-top:16px;">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Rank</th>
+                    <th>Intervention Scenario</th>
+                    <th>Target Setpoint(s)</th>
+                    <th>Rel. Risk Reduction (95% CI)</th>
+                    <th>ATE (95% CI)</th>
+                    <th>Estimated Effectiveness</th>
+                    <th>Operational Limitations</th>
+                  </tr>
+                </thead>
+                <tbody id="rec-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>
