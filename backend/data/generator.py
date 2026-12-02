@@ -13,11 +13,6 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-from backend.causal.intervention import (
-    IndustrialSCM,
-    _sigmoid,
-    sample_exogenous_state,
-)
 from backend.data.schema import (
     DEFAULT_FAILURE_INTERCEPT,
     DEFAULT_SAMPLE_SIZE,
@@ -32,6 +27,12 @@ __all__ = [
     "_sigmoid",
     "generate_industrial_dataset",
 ]
+
+
+def _sigmoid(x: np.ndarray) -> np.ndarray:
+    """Numerically stable logistic sigmoid function."""
+    clipped = np.clip(x, -60.0, 60.0)
+    return 1.0 / (1.0 + np.exp(-clipped))
 
 
 @dataclass(frozen=True)
@@ -98,6 +99,9 @@ def generate_industrial_dataset(
         failure_intercept=failure_intercept,
         validate=validate,
     )
+    # Local import avoids package-level circular import when backend.causal is imported before backend.data
+    from backend.causal.intervention import IndustrialSCM, sample_exogenous_state
+
     exo = sample_exogenous_state(n_samples=config.n_samples, seed=config.seed)
     scm = IndustrialSCM(failure_intercept=config.failure_intercept)
     return scm.simulate(exo, interventions=None, validate=config.validate).df
