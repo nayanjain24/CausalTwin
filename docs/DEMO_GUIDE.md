@@ -7,7 +7,7 @@
 
 ## 1. Startup Commands
 
-From `/Users/nayanjain/Developer/CausalTwin`:
+From the repository root (`CausalTwin/`):
 
 ```bash
 # 1. Start the FastAPI backend (also serves the interactive dashboard at /)

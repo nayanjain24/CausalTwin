@@ -8,7 +8,7 @@
 
 ## Pre-Demo Startup Commands
 
-Run 1 minute before presenting from `/Users/nayanjain/Developer/CausalTwin`:
+Run 1 minute before presenting from the repository root (`CausalTwin/`):
 
 ```bash
 .venv/bin/uvicorn backend.api.app:app --host 127.0.0.1 --port 8000
