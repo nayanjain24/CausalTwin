@@ -146,14 +146,20 @@ def fisher_z_test_from_corr(
     else:
         sub_indices = [ix, iy] + [col_to_idx[z] for z in cond_tuple]
         sub_corr = corr_matrix[np.ix_(sub_indices, sub_indices)]
-        # Use pseudoinverse fallback if near-singular due to collinearity
-        try:
-            precision = np.linalg.inv(sub_corr)
-        except np.linalg.LinAlgError:
+        # Use pseudoinverse fallback if singular or ill-conditioned due to collinearity
+        if np.linalg.cond(sub_corr) > 1e12:
             precision = np.linalg.pinv(sub_corr)
+        else:
+            try:
+                precision = np.linalg.inv(sub_corr)
+            except np.linalg.LinAlgError:
+                precision = np.linalg.pinv(sub_corr)
 
-        denom = float(np.sqrt(max(precision[0, 0] * precision[1, 1], 1e-18)))
-        r = float(-precision[0, 1] / denom)
+        diag_prod = float(precision[0, 0] * precision[1, 1])
+        if not np.isfinite(diag_prod) or diag_prod <= 1e-18:
+            r = 0.0
+        else:
+            r = float(-precision[0, 1] / np.sqrt(diag_prod))
 
     r = float(np.clip(r, -1.0 + 1e-12, 1.0 - 1e-12))
     z_stat = float(np.sqrt(dof) * np.arctanh(r))

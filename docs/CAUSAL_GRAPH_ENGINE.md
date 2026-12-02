@@ -102,7 +102,7 @@ In `assess_observational_structure`, conditioning on all other variables simulta
 
 ## 4. Current Limitations
 
-1. **No Full Causal Discovery Algorithm Yet:** `assess_observational_structure` performs marginal and full-set rank partial correlation screening rather than a constraint-based (PC/FCI) or score-based (GES/NOTEARS) discovery algorithm. It intentionally leaves edge orientation unresolved instead of guessing directions.
-2. **No Interventional or Counterfactual Engine Yet:** `do(X = x)` interventions, causal effect estimation (ATE/CATE), and counterfactual queries are planned for subsequent milestones.
+1. **Screening Only in `validation.py`:** `assess_observational_structure` performs marginal and full-set rank partial correlation screening and intentionally leaves edge orientation unresolved. Full constraint-based CPDAG discovery (PC-Stable + Meek R1–R3) is implemented separately in `backend/causal/discovery.py` (see `docs/CAUSAL_DISCOVERY.md`).
+2. **Graph Engine Does Not Execute Interventions:** `CausalGraph` represents structural topology only. Population-level `do(X = x)` interventions and ATE estimation are implemented in `backend/causal/intervention.py` and `backend/causal/effects.py` (see `docs/INTERVENTION_ENGINE.md`); unit-level counterfactual abduction for observed instances is not yet implemented.
 3. **Static Cross-Sectional Assumptions:** The current DAG represents steady-state cross-sectional relationships without time-lagged feedback loops (e.g., `temperature(t) -> lubrication_level(t+1)`).
 4. **Nonlinear Threshold Effects on Binary Outcomes:** Rank partial correlations capture monotonic trends well, but sharp thresholded effects on binary `failure` produce smaller rank partial correlation magnitudes than linear continuous relationships.

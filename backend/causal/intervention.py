@@ -23,8 +23,14 @@ import numpy as np
 import pandas as pd
 
 from backend.causal.graph import CausalGraph, build_reference_causal_graph
-from backend.data.generator import DEFAULT_SAMPLE_SIZE, DEFAULT_SEED, _sigmoid
-from backend.data.schema import REQUIRED_COLUMNS, SCHEMA_BY_NAME, validate_dataset
+from backend.data.schema import (
+    DEFAULT_FAILURE_INTERCEPT,
+    DEFAULT_SAMPLE_SIZE,
+    DEFAULT_SEED,
+    REQUIRED_COLUMNS,
+    SCHEMA_BY_NAME,
+    validate_dataset,
+)
 
 INTERVENABLE_VARIABLES: Final[tuple[str, ...]] = (
     "temperature",
@@ -33,6 +39,12 @@ INTERVENABLE_VARIABLES: Final[tuple[str, ...]] = (
     "operating_pressure",
     "maintenance_quality",
 )
+
+
+def _sigmoid(x: np.ndarray) -> np.ndarray:
+    """Numerically stable logistic sigmoid function."""
+    clipped = np.clip(x, -60.0, 60.0)
+    return 1.0 / (1.0 + np.exp(-clipped))
 
 
 class InterventionError(ValueError):
@@ -178,8 +190,19 @@ class IndustrialSCM:
 
     model_source: Final[str] = "reference_scm"
 
-    def __init__(self, *, failure_intercept: float = -1.65) -> None:
-        self.failure_intercept = float(failure_intercept)
+    def __init__(self, *, failure_intercept: float = DEFAULT_FAILURE_INTERCEPT) -> None:
+        if isinstance(failure_intercept, bool) or not isinstance(
+            failure_intercept, (int, float, np.number)
+        ):
+            raise InterventionError(
+                f"failure_intercept must be numeric, got {type(failure_intercept).__name__}."
+            )
+        intercept_val = float(failure_intercept)
+        if not np.isfinite(intercept_val):
+            raise InterventionError(
+                f"failure_intercept must be finite, got {failure_intercept}."
+            )
+        self.failure_intercept = intercept_val
         self.reference_graph: CausalGraph = build_reference_causal_graph()
 
     def build_mutilated_graph(self, intervened_vars: set[str]) -> CausalGraph:

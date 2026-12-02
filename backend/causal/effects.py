@@ -19,7 +19,7 @@ from backend.causal.intervention import (
     sample_exogenous_state,
     validate_interventions,
 )
-from backend.data.generator import DEFAULT_SAMPLE_SIZE, DEFAULT_SEED
+from backend.data.schema import DEFAULT_SAMPLE_SIZE, DEFAULT_SEED
 
 
 @dataclass(frozen=True)
@@ -301,10 +301,16 @@ def compute_observational_conditional_failure_rate(
     Explicitly for contrasting observational conditioning against true
     interventional ``do(variable = target_value)`` — NEVER a substitute for ``do()``.
     """
+    if not isinstance(df, pd.DataFrame) or df.empty:
+        raise InterventionError("Input must be a non-empty pandas DataFrame.")
     if variable not in df.columns:
         raise InterventionError(f"Variable '{variable}' not found in DataFrame.")
-    if tolerance <= 0:
-        raise InterventionError(f"tolerance must be positive, got {tolerance}.")
+    if "failure" not in df.columns:
+        raise InterventionError("Column 'failure' not found in DataFrame.")
+    if not np.isfinite(target_value):
+        raise InterventionError(f"target_value must be finite, got {target_value}.")
+    if not np.isfinite(tolerance) or tolerance <= 0:
+        raise InterventionError(f"tolerance must be finite and positive, got {tolerance}.")
 
     subset = df.loc[(df[variable] - target_value).abs() <= tolerance, "failure"]
     if subset.empty:

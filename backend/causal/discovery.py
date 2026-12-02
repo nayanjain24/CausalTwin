@@ -30,6 +30,7 @@ from backend.causal.independence import (
     fisher_z_test_from_corr,
     prepare_correlation_matrix,
 )
+from backend.causal.validation import validate_causal_graph
 
 MIN_SAMPLE_SIZE: Final[int] = 30
 
@@ -149,6 +150,7 @@ def _validate_discovery_input(
     alpha: float,
     test_name: IndependenceTestName,
     max_cond_set_size: int | None,
+    borderline_ratio: float = 0.1,
 ) -> None:
     """Validate DataFrame and hyperparameters before running PC-Stable."""
     if not isinstance(df, pd.DataFrame):
@@ -166,6 +168,10 @@ def _validate_discovery_input(
         )
     if not (0.0 < alpha < 1.0):
         raise CausalDiscoveryError(f"alpha must be in (0, 1), got {alpha}.")
+    if not (0.0 <= borderline_ratio <= 1.0):
+        raise CausalDiscoveryError(
+            f"borderline_ratio must be in [0, 1], got {borderline_ratio}."
+        )
     if test_name not in SUPPORTED_TESTS:
         raise CausalDiscoveryError(
             f"Unsupported independence test '{test_name}'. Choose from {SUPPORTED_TESTS}."
@@ -176,7 +182,7 @@ def _validate_discovery_input(
         )
 
     for col in df.columns:
-        if not pd.api.types.is_numeric_dtype(df[col]):
+        if pd.api.types.is_bool_dtype(df[col]) or not pd.api.types.is_numeric_dtype(df[col]):
             raise CausalDiscoveryError(
                 f"All columns must be numeric for Fisher-Z discovery; "
                 f"column '{col}' has dtype '{df[col].dtype}'."
@@ -273,6 +279,7 @@ def discover_causal_structure(
         alpha=alpha,
         test_name=test_name,
         max_cond_set_size=max_cond_set_size,
+        borderline_ratio=borderline_ratio,
     )
 
     variables = tuple(str(col) for col in df.columns)
@@ -421,6 +428,8 @@ def discover_causal_structure(
                 undirected_set.remove(pair)
                 directed_set.add((a, b))
                 changed = True
+            elif pair in undirected_set:
+                conflicted_set.add(pair)
 
     # Identify uncertain edges: conflicted edges + borderline surviving edges
     surviving_pairs = {_canonical_pair(u, v) for u, v in directed_set} | undirected_set
@@ -489,6 +498,7 @@ def evaluate_discovery_against_ground_truth(
     This function must ONLY be called after discovery is complete to audit
     skeleton recovery and edge orientation accuracy.
     """
+    validate_causal_graph(reference_graph)
     true_directed = set(reference_graph.edge_tuples())
     true_skeleton = {_canonical_pair(u, v) for u, v in true_directed}
     disc_skeleton = result.skeleton_edges()

@@ -1,1 +1,97 @@
-"""Causal modeling, discovery, and inference modules for CausalTwin."""
+"""Causal modeling, discovery, validation, and intervention modules for CausalTwin."""
+
+from backend.causal.discovery import (
+    CausalDiscoveryError,
+    CausalDiscoveryResult,
+    DiscoveryEvaluation,
+    DiscoveryMetadata,
+    discover_causal_structure,
+    evaluate_discovery_against_ground_truth,
+)
+from backend.causal.effects import (
+    ConfidenceInterval,
+    InterventionComparison,
+    InterventionEffect,
+    compare_interventions,
+    compute_observational_conditional_failure_rate,
+    estimate_intervention_effect,
+)
+from backend.causal.graph import (
+    REFERENCE_VARIABLES,
+    CausalEdge,
+    CausalGraph,
+    CausalGraphError,
+    CycleDetectedError,
+    build_reference_causal_graph,
+)
+from backend.causal.independence import (
+    SUPPORTED_TESTS,
+    IndependenceTestError,
+    IndependenceTestResult,
+    run_conditional_independence_test,
+)
+from backend.causal.intervention import (
+    INTERVENABLE_VARIABLES,
+    ExogenousState,
+    IndustrialSCM,
+    InterventionError,
+    InterventionSpec,
+    SimulationResult,
+    sample_exogenous_state,
+    validate_intervention_value,
+    validate_interventions,
+)
+from backend.causal.validation import (
+    EdgeConsistencyCheck,
+    GraphComparison,
+    GroundTruthConsistencyReport,
+    ObservationalStructureAssessment,
+    PairAssessment,
+    assess_observational_structure,
+    check_ground_truth_consistency,
+    compare_to_reference_graph,
+    validate_causal_graph,
+)
+
+__all__ = [
+    "CausalDiscoveryError",
+    "CausalDiscoveryResult",
+    "CausalEdge",
+    "CausalGraph",
+    "CausalGraphError",
+    "ConfidenceInterval",
+    "CycleDetectedError",
+    "DiscoveryEvaluation",
+    "DiscoveryMetadata",
+    "EdgeConsistencyCheck",
+    "ExogenousState",
+    "GraphComparison",
+    "GroundTruthConsistencyReport",
+    "INTERVENABLE_VARIABLES",
+    "IndependenceTestError",
+    "IndependenceTestResult",
+    "IndustrialSCM",
+    "InterventionComparison",
+    "InterventionEffect",
+    "InterventionError",
+    "InterventionSpec",
+    "ObservationalStructureAssessment",
+    "PairAssessment",
+    "REFERENCE_VARIABLES",
+    "SUPPORTED_TESTS",
+    "SimulationResult",
+    "assess_observational_structure",
+    "build_reference_causal_graph",
+    "check_ground_truth_consistency",
+    "compare_interventions",
+    "compare_to_reference_graph",
+    "compute_observational_conditional_failure_rate",
+    "discover_causal_structure",
+    "estimate_intervention_effect",
+    "evaluate_discovery_against_ground_truth",
+    "run_conditional_independence_test",
+    "sample_exogenous_state",
+    "validate_causal_graph",
+    "validate_intervention_value",
+    "validate_interventions",
+]

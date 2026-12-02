@@ -14,13 +14,13 @@ By combining structured industrial telemetry pipelines, causal graph modeling, e
 ```text
 CausalTwin/
 ├── backend/
-│   ├── causal/         # Causal discovery, structural modeling, and counterfactual analysis (planned)
-│   ├── data/           # Industrial telemetry ingestion and preprocessing (planned)
+│   ├── data/           # Industrial telemetry schema, validation, and synthetic SCM data generator
+│   ├── causal/         # Reference DAG, validation, PC-Stable discovery, SCM do()-interventions, ATE & bootstrap CIs
 │   ├── experiments/    # Simulation, benchmarking, and evaluation harnesses (planned)
 │   └── api/            # FastAPI service layer (planned)
 ├── dashboard/          # Interactive visualization and operator interface (planned)
-├── tests/              # Automated unit and integration test suite
-├── docs/               # Architecture, scope, and milestone documentation
+├── tests/              # Automated unit, integration, and end-to-end test suite
+├── docs/               # Architecture, ground truth, discovery, intervention, and audit documentation
 ├── .gitignore
 ├── README.md
 ├── requirements.txt
@@ -51,7 +51,13 @@ pip install -r requirements.txt
 
 - [Project Scope](docs/PROJECT_SCOPE.md) — System definition, objectives, architecture boundaries, and milestone roadmap.
 - [Milestone 0 Report](docs/MILESTONE_0_REPORT.md) — Environment verification, dependency installation, and initialization results.
+- [Causal Ground Truth](docs/CAUSAL_GROUND_TRUTH.md) — Documented synthetic industrial DAG and structural equations.
+- [Causal Graph Engine](docs/CAUSAL_GRAPH_ENGINE.md) — DAG representation, queries, validation, and observational association screening.
+- [Causal Discovery](docs/CAUSAL_DISCOVERY.md) — PC-Stable observational discovery, Meek orientation rules, and post-hoc evaluation.
+- [Intervention Engine](docs/INTERVENTION_ENGINE.md) — Reference SCM `do(X = x)` interventions, ATE, risk reduction, and paired bootstrap CIs.
+- [Integration Audit Report](docs/INTEGRATION_AUDIT_REPORT.md) — Full project integration audit, verification results, and remaining limitations.
 
 ## Current Status
 
-**Milestone 0 (Project Initialization):** Complete — directory structure, Python 3.12 virtual environment, verified dependency stack, baseline tests, and initial documentation are configured. Causal modeling and data pipelines will begin in subsequent milestones.
+- **Implemented & Verified:** Synthetic industrial SCM data generator & schema validation (`backend/data`), reference DAG & validation (`backend/causal/graph.py`, `backend/causal/validation.py`), observational PC-Stable causal discovery (`backend/causal/independence.py`, `backend/causal/discovery.py`), and `do(X = x)` intervention & ATE/bootstrap CI engine (`backend/causal/intervention.py`, `backend/causal/effects.py`).
+- **Not Yet Implemented (Planned):** Unit-level counterfactual abduction (`Abduction -> Action -> Prediction` for observed machine records), failure diagnosis & recommendation engine, FastAPI REST endpoints (`backend/api`), experimental benchmark harnesses (`backend/experiments`), and operator dashboard (`dashboard`).

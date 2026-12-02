@@ -82,6 +82,9 @@ DATASET_SCHEMA: Final[tuple[ColumnSpec, ...]] = (
 
 REQUIRED_COLUMNS: Final[tuple[str, ...]] = tuple(spec.name for spec in DATASET_SCHEMA)
 SCHEMA_BY_NAME: Final[dict[str, ColumnSpec]] = {spec.name: spec for spec in DATASET_SCHEMA}
+DEFAULT_SAMPLE_SIZE: Final[int] = 10_000
+DEFAULT_SEED: Final[int] = 42
+DEFAULT_FAILURE_INTERCEPT: Final[float] = -1.65
 
 
 class DatasetValidationError(ValueError):
@@ -120,7 +123,7 @@ def validate_dataset(df: pd.DataFrame) -> None:
     for spec in DATASET_SCHEMA:
         series = df[spec.name]
 
-        if not pd.api.types.is_numeric_dtype(series):
+        if pd.api.types.is_bool_dtype(series) or not pd.api.types.is_numeric_dtype(series):
             raise DatasetValidationError(
                 f"Column '{spec.name}' must be numeric, got dtype '{series.dtype}'."
             )

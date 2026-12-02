@@ -1,21 +1,37 @@
 """Synthetic industrial failure data generator for CausalTwin.
 
-Generates reproducible, physically grounded synthetic telemetry observations from
-a known Structural Causal Model (SCM) documented in ``docs/CAUSAL_GROUND_TRUTH.md``.
+Generates reproducible, physically grounded synthetic telemetry observations by
+delegating directly to the documented Structural Causal Model (``IndustrialSCM``)
+so that observational data generation and interventional simulation share a single
+authoritative implementation of the structural equations.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Final
 
 import numpy as np
 import pandas as pd
 
-from backend.data.schema import REQUIRED_COLUMNS, SCHEMA_BY_NAME, validate_dataset
+from backend.causal.intervention import (
+    IndustrialSCM,
+    _sigmoid,
+    sample_exogenous_state,
+)
+from backend.data.schema import (
+    DEFAULT_FAILURE_INTERCEPT,
+    DEFAULT_SAMPLE_SIZE,
+    DEFAULT_SEED,
+)
 
-DEFAULT_SAMPLE_SIZE: Final[int] = 10_000
-DEFAULT_SEED: Final[int] = 42
+__all__ = [
+    "DEFAULT_FAILURE_INTERCEPT",
+    "DEFAULT_SAMPLE_SIZE",
+    "DEFAULT_SEED",
+    "GeneratorConfig",
+    "_sigmoid",
+    "generate_industrial_dataset",
+]
 
 
 @dataclass(frozen=True)
@@ -24,7 +40,7 @@ class GeneratorConfig:
 
     n_samples: int = DEFAULT_SAMPLE_SIZE
     seed: int = DEFAULT_SEED
-    failure_intercept: float = -1.65
+    failure_intercept: float = DEFAULT_FAILURE_INTERCEPT
     validate: bool = True
 
     def __post_init__(self) -> None:
@@ -34,24 +50,28 @@ class GeneratorConfig:
             raise ValueError(f"n_samples must be >= 1, got {self.n_samples}.")
         if not isinstance(self.seed, int) or isinstance(self.seed, bool):
             raise TypeError(f"seed must be an integer, got {type(self.seed).__name__}.")
-
-
-def _sigmoid(x: np.ndarray) -> np.ndarray:
-    """Numerically stable logistic sigmoid function."""
-    clipped = np.clip(x, -60.0, 60.0)
-    return 1.0 / (1.0 + np.exp(-clipped))
+        if isinstance(self.failure_intercept, bool) or not isinstance(
+            self.failure_intercept, (int, float, np.number)
+        ):
+            raise TypeError(
+                f"failure_intercept must be numeric, got {type(self.failure_intercept).__name__}."
+            )
+        if not np.isfinite(float(self.failure_intercept)):
+            raise ValueError(
+                f"failure_intercept must be finite, got {self.failure_intercept}."
+            )
 
 
 def generate_industrial_dataset(
     n_samples: int = DEFAULT_SAMPLE_SIZE,
     seed: int = DEFAULT_SEED,
     *,
-    failure_intercept: float = -1.65,
+    failure_intercept: float = DEFAULT_FAILURE_INTERCEPT,
     validate: bool = True,
 ) -> pd.DataFrame:
     """Generate a synthetic industrial machine operation and failure dataset.
 
-    Causal DAG (topological order):
+    Evaluates the baseline (non-intervened) ``IndustrialSCM`` in topological order:
       1. Exogenous root variables:
          - ``machine_age`` (years)
          - ``maintenance_quality`` (0..1 score)
@@ -78,104 +98,6 @@ def generate_industrial_dataset(
         failure_intercept=failure_intercept,
         validate=validate,
     )
-    rng = np.random.default_rng(config.seed)
-    n = config.n_samples
-
-    # 1. Exogenous root causes
-    age_spec = SCHEMA_BY_NAME["machine_age"]
-    machine_age = np.clip(
-        rng.beta(2.2, 2.8, size=n) * 20.0,
-        age_spec.min_value,
-        age_spec.max_value,
-    )
-
-    maint_spec = SCHEMA_BY_NAME["maintenance_quality"]
-    maintenance_quality = np.clip(
-        rng.beta(5.0, 2.2, size=n),
-        maint_spec.min_value,
-        maint_spec.max_value,
-    )
-
-    press_spec = SCHEMA_BY_NAME["operating_pressure"]
-    operating_pressure = np.clip(
-        rng.normal(loc=6.0, scale=1.6, size=n),
-        press_spec.min_value,
-        press_spec.max_value,
-    )
-
-    # 2. Lubrication level (nonlinear age wear + maintenance restoration + pressure depletion)
-    lub_spec = SCHEMA_BY_NAME["lubrication_level"]
-    lub_noise = rng.normal(loc=0.0, scale=0.06, size=n)
-    lubrication_level = np.clip(
-        0.32
-        + 0.58 * maintenance_quality
-        - 0.14 * np.power(machine_age / 20.0, 1.5)
-        - 0.012 * (operating_pressure - 6.0)
-        + lub_noise,
-        lub_spec.min_value,
-        lub_spec.max_value,
-    )
-
-    # 3. Vibration (quadratic age wear + exponential low-lubrication friction + pressure interaction)
-    vib_spec = SCHEMA_BY_NAME["vibration"]
-    vib_noise = rng.normal(loc=0.0, scale=0.55, size=n)
-    vibration = np.clip(
-        1.20
-        + 2.60 * np.square(machine_age / 20.0)
-        + 4.80 * np.exp(-3.80 * lubrication_level)
-        + 0.35 * (operating_pressure - 4.0)
-        - 1.10 * maintenance_quality
-        + 0.18 * (1.0 - lubrication_level) * operating_pressure
-        + vib_noise,
-        vib_spec.min_value,
-        vib_spec.max_value,
-    )
-
-    # 4. Temperature (pressure load + quadratic dry-friction heating + vibration heat + age cooling loss)
-    temp_spec = SCHEMA_BY_NAME["temperature"]
-    temp_noise = rng.normal(loc=0.0, scale=3.5, size=n)
-    temperature = np.clip(
-        42.0
-        + 3.20 * operating_pressure
-        + 28.0 * np.square(1.0 - lubrication_level)
-        + 2.80 * vibration
-        + 0.45 * machine_age
-        + 1.40 * (1.0 - lubrication_level) * operating_pressure
-        + temp_noise,
-        temp_spec.min_value,
-        temp_spec.max_value,
-    )
-
-    # 5. Failure event (nonlinear thermal/vibration overload + overpressure + dry seizure + fatigue)
-    fail_noise = rng.normal(loc=0.0, scale=0.35, size=n)
-    failure_logit = (
-        config.failure_intercept
-        + 0.085 * (temperature - 90.0)
-        + 0.0022 * np.square(np.maximum(0.0, temperature - 95.0))
-        + 0.45 * (vibration - 4.5)
-        + 0.08 * np.square(np.maximum(0.0, vibration - 5.5))
-        + 0.25 * np.maximum(0.0, operating_pressure - 8.5)
-        + 2.20 * np.maximum(0.0, 0.35 - lubrication_level)
-        + 0.05 * (machine_age - 10.0)
-        + fail_noise
-    )
-    failure_prob = _sigmoid(failure_logit)
-    failure = (rng.random(size=n) < failure_prob).astype(np.int64)
-
-    df = pd.DataFrame(
-        {
-            "temperature": temperature,
-            "vibration": vibration,
-            "lubrication_level": lubrication_level,
-            "operating_pressure": operating_pressure,
-            "maintenance_quality": maintenance_quality,
-            "machine_age": machine_age,
-            "failure": failure,
-        },
-        columns=list(REQUIRED_COLUMNS),
-    )
-
-    if config.validate:
-        validate_dataset(df)
-
-    return df
+    exo = sample_exogenous_state(n_samples=config.n_samples, seed=config.seed)
+    scm = IndustrialSCM(failure_intercept=config.failure_intercept)
+    return scm.simulate(exo, interventions=None, validate=config.validate).df
