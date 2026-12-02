@@ -17,7 +17,7 @@ import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import __version__
@@ -40,10 +40,12 @@ from backend.causal.diagnosis import (
     recommend_interventions,
 )
 from backend.causal.discovery import (
+    INDUSTRIAL_PHYSICAL_TIERS,
     CausalDiscoveryError,
     discover_causal_structure,
     evaluate_discovery_against_ground_truth,
 )
+from backend.experiments.demos import DEMO_SCENARIOS, run_demo_scenarios
 from backend.causal.effects import (
     compare_interventions,
     compute_observational_conditional_failure_rate,
@@ -369,6 +371,33 @@ def create_app() -> FastAPI:
         df = _require_dataset(state)
         return _preview_rows(df, offset=offset, limit=limit, only_failures=only_failures)
 
+    @app.get("/api/data/export")
+    def export_data_csv() -> PlainTextResponse:
+        df = _require_dataset(state)
+        csv_text = df.to_csv(index=False)
+        return PlainTextResponse(
+            content=csv_text,
+            media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="causaltwin_dataset.csv"'},
+        )
+
+    @app.get("/api/demos")
+    def get_live_demos(
+        n_samples: int = Query(default=2_000, ge=200, le=10_000),
+        seed: int = Query(default=42),
+    ) -> dict[str, Any]:
+        scenarios = run_demo_scenarios(
+            n_samples=n_samples,
+            seed=seed,
+            n_bootstrap=150,
+            n_mc_samples=1_000,
+        )
+        return {
+            "count": len(scenarios),
+            "scenario_ids": [s["id"] for s in DEMO_SCENARIOS],
+            "scenarios": scenarios,
+        }
+
     @app.get("/api/graph/reference")
     def get_reference_graph() -> dict[str, Any]:
         graph: CausalGraph = build_reference_causal_graph()
@@ -409,11 +438,13 @@ def create_app() -> FastAPI:
     def run_discovery(req: DiscoveryRequest) -> dict[str, Any]:
         df = _require_dataset(state)
         try:
+            tiers = INDUSTRIAL_PHYSICAL_TIERS if req.use_physical_tiers else None
             result = discover_causal_structure(
                 df,
                 alpha=req.alpha,
                 test_name=req.test_name,
                 max_cond_set_size=req.max_cond_set_size,
+                tier_order=tiers,
             )
             ref_graph = build_reference_causal_graph()
             evaluation = evaluate_discovery_against_ground_truth(result, ref_graph)

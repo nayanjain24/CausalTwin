@@ -387,6 +387,28 @@
     }
   }
 
+  async function exportCsv() {
+    if (!state.hasDataset) {
+      showError("Load or generate a dataset before exporting CSV.");
+      return;
+    }
+    try {
+      const resp = await fetch(`${API_BASE}/api/data/export`);
+      if (!resp.ok) throw new Error(`Export failed (HTTP ${resp.status})`);
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "causaltwin_dataset.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showError(err.message || "Failed to export CSV.");
+    }
+  }
+
   async function loadPreview() {
     const onlyFail = $("preview-only-failures").checked;
     try {
@@ -513,14 +535,19 @@
   async function runDiscovery() {
     const alpha = Number($("disc-alpha").value);
     const testName = $("disc-test").value;
+    const usePhysicalTiers = Boolean($("disc-use-tiers").checked);
     try {
       const res = await apiFetch(
         "/api/graph/discover",
         {
           method: "POST",
-          body: JSON.stringify({ alpha, test_name: testName }),
+          body: JSON.stringify({
+            alpha,
+            test_name: testName,
+            use_physical_tiers: usePhysicalTiers,
+          }),
         },
-        `Running PC-Stable causal discovery (${testName}, α=${alpha})…`
+        `Running PC-Stable causal discovery (${testName}, α=${alpha}${usePhysicalTiers ? ", physical tiers" : ""})…`
       );
       state.discoveryResult = res;
       await refreshHealth();
@@ -1033,55 +1060,135 @@
 
   // --- F. Counterfactual Analysis ---
   function buildCounterfactualControls(schema) {
-    const sel = $("cf-var-select");
+    const container = $("cf-levers");
     const cols = schema.columns.filter((c) => c.intervenable);
-    sel.innerHTML = cols
-      .map((c) => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)} (${escapeHtml(c.unit)})</option>`)
+    container.innerHTML = cols
+      .map((c) => {
+        const defVal = DEFAULT_LEVER_TARGETS[c.name] ?? (c.min_value + c.max_value) / 2;
+        const step = c.max_value <= 1.0 ? 0.01 : 0.1;
+        const checked = c.name === "lubrication_level" ? "checked" : "";
+        return `
+        <div class="lever-row">
+          <div class="lever-header">
+            <label>
+              <input type="checkbox" class="cf-lever-check" data-var="${escapeHtml(c.name)}" ${checked} />
+              <span>${escapeHtml(c.name)}</span>
+            </label>
+            <span class="lever-range">[${c.min_value}, ${c.max_value}] ${escapeHtml(c.unit)}</span>
+          </div>
+          <div class="lever-inputs">
+            <input type="range" class="cf-lever-slider" data-var="${escapeHtml(c.name)}"
+              min="${c.min_value}" max="${c.max_value}" step="${step}" value="${defVal}" />
+            <input type="number" class="cf-lever-number" data-var="${escapeHtml(c.name)}"
+              min="${c.min_value}" max="${c.max_value}" step="${step}" value="${defVal}" />
+          </div>
+        </div>`;
+      })
       .join("");
-    sel.value = "lubrication_level";
-    updateCfBounds();
+
+    container.querySelectorAll(".cf-lever-slider").forEach((slider) => {
+      slider.addEventListener("input", () => {
+        const v = slider.dataset.var;
+        container.querySelector(`.cf-lever-number[data-var="${v}"]`).value = slider.value;
+        container.querySelector(`.cf-lever-check[data-var="${v}"]`).checked = true;
+      });
+    });
+    container.querySelectorAll(".cf-lever-number").forEach((num) => {
+      num.addEventListener("input", () => {
+        const v = num.dataset.var;
+        container.querySelector(`.cf-lever-slider[data-var="${v}"]`).value = num.value;
+        container.querySelector(`.cf-lever-check[data-var="${v}"]`).checked = true;
+      });
+    });
   }
 
-  function updateCfBounds() {
-    if (!state.schema) return;
-    const varName = $("cf-var-select").value;
-    const spec = state.schema.columns.find((c) => c.name === varName);
-    if (!spec) return;
-    $("cf-var-bounds").textContent = `[${spec.min_value}, ${spec.max_value}] ${spec.unit}`;
-    const inp = $("cf-var-value");
-    inp.min = spec.min_value;
-    inp.max = spec.max_value;
-    inp.step = spec.max_value <= 1.0 ? "0.01" : "0.1";
-    inp.value = DEFAULT_LEVER_TARGETS[varName] ?? spec.min_value;
+  function collectCounterfactualInterventions() {
+    const map = {};
+    document.querySelectorAll(".cf-lever-check:checked").forEach((chk) => {
+      const v = chk.dataset.var;
+      const val = Number(document.querySelector(`.cf-lever-number[data-var="${v}"]`).value);
+      map[v] = val;
+    });
+    return map;
   }
 
   function syncCounterfactualState() {
-    if (!state.hasDataset) {
-      $("cf-empty-dataset").classList.remove("hidden");
-      $("cf-workspace").classList.add("hidden");
-      return;
-    }
-    $("cf-empty-dataset").classList.add("hidden");
     $("cf-workspace").classList.remove("hidden");
+    $("cf-empty-dataset").classList.toggle("hidden", state.hasDataset);
   }
 
   async function pickFailedMachine() {
+    if (!state.hasDataset) {
+      showError("Load or generate a dataset first, or select one of the 3 live industrial scenarios above.");
+      return;
+    }
     try {
       const res = await apiFetch("/api/data/preview?offset=0&limit=1&only_failures=true");
       if (res.rows && res.rows.length > 0) {
         $("cf-row-index").value = res.rows[0].row_index;
+        $("cf-demo-select").value = "";
       } else if (state.highRiskAlerts.length > 0) {
         $("cf-row-index").value = state.highRiskAlerts[0].row_index;
+        $("cf-demo-select").value = "";
       }
     } catch {
       // surfaced
     }
   }
 
+  async function runDemoCounterfactual() {
+    const idxStr = $("cf-demo-select").value;
+    if (idxStr === "") {
+      showError("Select Scenario 1, 2, or 3 from the dropdown first.");
+      return;
+    }
+    const idx = Number(idxStr);
+    try {
+      const demoRes = await apiFetch("/api/demos?n_samples=1000&seed=42", {}, "Loading live industrial scenario…");
+      const scenario = demoRes.scenarios[idx];
+      if (!scenario) throw new Error("Selected demo scenario not found.");
+
+      // Sync UI levers to scenario's counterfactual intervention
+      document.querySelectorAll(".cf-lever-check").forEach((chk) => {
+        const v = chk.dataset.var;
+        if (Object.prototype.hasOwnProperty.call(scenario.counterfactual.interventions, v)) {
+          chk.checked = true;
+          const val = scenario.counterfactual.interventions[v];
+          document.querySelector(`.cf-lever-number[data-var="${v}"]`).value = val;
+          document.querySelector(`.cf-lever-slider[data-var="${v}"]`).value = val;
+        } else {
+          chk.checked = false;
+        }
+      });
+
+      const cf = await apiFetch(
+        "/api/counterfactual",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            observation: scenario.initial_condition,
+            interventions: scenario.counterfactual.interventions,
+            n_mc_samples: Number($("cf-mc-samples").value),
+            seed: 42,
+          }),
+        },
+        `Running Pearl 3-step counterfactual for ${scenario.title}…`
+      );
+      cf.scenario_label = scenario.title;
+      await refreshHealth();
+      renderCounterfactual(cf);
+    } catch {
+      // surfaced
+    }
+  }
+
   async function runCounterfactualQuery() {
+    const interventions = collectCounterfactualInterventions();
+    if (Object.keys(interventions).length === 0) {
+      showError("Enable at least one hypothetical intervention variable before running counterfactual analysis.");
+      return;
+    }
     const rowIndex = Number($("cf-row-index").value);
-    const varName = $("cf-var-select").value;
-    const varValue = Number($("cf-var-value").value);
     const nMc = Number($("cf-mc-samples").value);
 
     try {
@@ -1091,7 +1198,7 @@
           method: "POST",
           body: JSON.stringify({
             row_index: rowIndex,
-            interventions: { [varName]: varValue },
+            interventions,
             n_mc_samples: nMc,
             seed: 42,
           }),
@@ -1109,11 +1216,15 @@
     $("cf-result-empty").classList.add("hidden");
     $("cf-results").classList.remove("hidden");
 
+    const targetLabel = cf.scenario_label
+      ? cf.scenario_label
+      : `Machine #${cf.row_index}`;
+
     const kpis = [
       {
         label: "Factual Observed Outcome",
         value: cf.factual_failure === 1 ? "FAILED (1)" : "NORMAL (0)",
-        detail: `Machine #${cf.row_index} · Structural P(F=1): ${fmtPct(cf.factual_structural_prob, 1)}`,
+        detail: `${targetLabel} · Structural P(F=1): ${fmtPct(cf.factual_structural_prob, 1)}`,
         cls: cf.factual_failure === 1 ? "bad" : "good",
       },
       {
@@ -1326,6 +1437,7 @@
     });
 
     $("upload-csv-btn").addEventListener("click", uploadCsv);
+    $("export-csv-btn").addEventListener("click", exportCsv);
     $("preview-only-failures").addEventListener("change", () => {
       state.previewOffset = 0;
       loadPreview();
@@ -1371,7 +1483,7 @@
     $("run-intervention-btn").addEventListener("click", runIntervention);
     $("run-compare-btn").addEventListener("click", runScenarioComparison);
 
-    $("cf-var-select").addEventListener("change", updateCfBounds);
+    $("cf-run-demo-btn").addEventListener("click", runDemoCounterfactual);
     $("cf-pick-failed-btn").addEventListener("click", pickFailedMachine);
     $("run-cf-btn").addEventListener("click", runCounterfactualQuery);
 

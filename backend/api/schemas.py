@@ -34,6 +34,7 @@ class DiscoveryRequest(BaseModel):
     alpha: float = Field(default=0.01, gt=0.0, lt=1.0)
     test_name: Literal["spearman_fisher_z", "pearson_fisher_z"] = "spearman_fisher_z"
     max_cond_set_size: int | None = Field(default=None, ge=0, le=5)
+    use_physical_tiers: bool = Field(default=False)
 
 
 class InterventionRequest(BaseModel):

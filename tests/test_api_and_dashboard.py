@@ -254,3 +254,79 @@ def test_api_and_dashboard_end_to_end() -> None:
         {"n_samples": 1_000, "n_bootstrap": 100, "seed": 42},
     )
     assert status == 200 and len(recs["recommendations"]) == 6
+
+    # 11. CSV export -> re-upload round-trip
+    exp_status, csv_bytes, exp_headers = _asgi_request(app, "GET", "/api/data/export")
+    assert exp_status == 200
+    assert "text/csv" in exp_headers.get("content-type", "")
+    csv_text = csv_bytes.decode("utf-8")
+    up_status, up_res = _api_json(
+        app,
+        "POST",
+        "/api/data/upload",
+        {"csv_content": csv_text, "filename": "roundtrip.csv"},
+    )
+    assert up_status == 200 and up_res["summary"]["n_samples"] == 1_000
+
+    # 12. Tier-constrained PC-Stable discovery via API
+    status, disc_tiered = _api_json(
+        app,
+        "POST",
+        "/api/graph/discover",
+        {"alpha": 0.01, "test_name": "spearman_fisher_z", "use_physical_tiers": True},
+    )
+    assert status == 200 and "Domain Tier Constraints" in disc_tiered["metadata"]["algorithm"]
+    for edge in disc_tiered["directed_edges"]:
+        assert edge["source"] != "failure", f"Forbidden backward edge from failure: {edge}"
+
+    # 13. Live demos endpoint & multi-variable counterfactual
+    status, demos = _api_json(app, "GET", "/api/demos?n_samples=500&seed=42")
+    assert status == 200 and demos["count"] == 3
+    s3 = demos["scenarios"][2]
+    status, cf_multi = _api_json(
+        app,
+        "POST",
+        "/api/counterfactual",
+        {
+            "observation": s3["initial_condition"],
+            "interventions": {"maintenance_quality": 0.95, "operating_pressure": 4.5},
+            "n_mc_samples": 500,
+        },
+    )
+    assert status == 200
+    assert cf_multi["counterfactual"]["maintenance_quality"] == 0.95
+    assert cf_multi["counterfactual"]["operating_pressure"] == 4.5
+    assert cf_multi["counterfactual_failure_prob"] < cf_multi["factual_structural_prob"]
+
+
+def test_tier_constrained_discovery_preserves_skeleton_and_prevents_backward_edges() -> None:
+    """Meek physical tier constraints never add/remove skeleton edges and forbid outcome->sensor reversals."""
+    from backend.causal.discovery import (
+        INDUSTRIAL_PHYSICAL_TIERS,
+        discover_causal_structure,
+        evaluate_discovery_against_ground_truth,
+    )
+    from backend.causal.graph import build_reference_causal_graph
+
+    df = generate_industrial_dataset(n_samples=10_000, seed=42)
+    ref = build_reference_causal_graph()
+
+    unconstrained = discover_causal_structure(df, alpha=0.01, test_name="spearman_fisher_z")
+    tiered = discover_causal_structure(
+        df,
+        alpha=0.01,
+        test_name="spearman_fisher_z",
+        tier_order=INDUSTRIAL_PHYSICAL_TIERS,
+    )
+
+    # Skeleton must be strictly identical (background knowledge never fabricates edges)
+    assert tiered.skeleton_edges() == unconstrained.skeleton_edges()
+    # Zero backward-in-tier directed edges
+    for u, v in tiered.directed_edges:
+        assert INDUSTRIAL_PHYSICAL_TIERS[u] <= INDUSTRIAL_PHYSICAL_TIERS[v]
+
+    ev_unc = evaluate_discovery_against_ground_truth(unconstrained, ref)
+    ev_tier = evaluate_discovery_against_ground_truth(tiered, ref)
+    assert ev_tier.orientation_accuracy is not None and ev_unc.orientation_accuracy is not None
+    assert ev_tier.orientation_accuracy >= ev_unc.orientation_accuracy
+

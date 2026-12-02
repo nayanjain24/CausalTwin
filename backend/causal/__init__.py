@@ -19,6 +19,7 @@ from backend.causal.diagnosis import (
     recommend_interventions,
 )
 from backend.causal.discovery import (
+    INDUSTRIAL_PHYSICAL_TIERS,
     CausalDiscoveryError,
     CausalDiscoveryResult,
     DiscoveryEvaluation,
@@ -91,6 +92,7 @@ __all__ = [
     "GraphComparison",
     "GroundTruthConsistencyReport",
     "HighRiskMachineAlert",
+    "INDUSTRIAL_PHYSICAL_TIERS",
     "INTERVENABLE_VARIABLES",
     "IndependenceTestError",
     "IndependenceTestResult",

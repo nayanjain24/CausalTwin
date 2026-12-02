@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from itertools import combinations
-from typing import Final, Literal
+from typing import Final, Literal, Mapping
 
 import networkx as nx
 import numpy as np
@@ -33,6 +33,19 @@ from backend.causal.independence import (
 from backend.causal.validation import validate_causal_graph
 
 MIN_SAMPLE_SIZE: Final[int] = 30
+
+# Coarse physical domain tiers (Meek, 1995 background knowledge):
+# Exogenous factors (tier 0) -> coupled physical sensors (tier 1) -> terminal outcome (tier 2).
+# Sensors remain in the same tier so sensor-to-sensor directions are still learned from data.
+INDUSTRIAL_PHYSICAL_TIERS: Final[dict[str, int]] = {
+    "machine_age": 0,
+    "maintenance_quality": 0,
+    "operating_pressure": 0,
+    "lubrication_level": 1,
+    "vibration": 1,
+    "temperature": 1,
+    "failure": 2,
+}
 
 
 class CausalDiscoveryError(ValueError):
@@ -250,6 +263,7 @@ def discover_causal_structure(
     test_name: IndependenceTestName = "spearman_fisher_z",
     max_cond_set_size: int | None = None,
     borderline_ratio: float = 0.1,
+    tier_order: Mapping[str, int] | None = None,
 ) -> CausalDiscoveryResult:
     """Estimate a causal CPDAG from observational data using PC-Stable.
 
@@ -348,10 +362,31 @@ def discover_causal_structure(
 
         level += 1
 
-    # 2. V-structure (immorality) orientation
+    # 2. Optional Meek (1995) background-knowledge tier constraints + V-structure orientation
+    def _violates_tier(u: str, v: str) -> bool:
+        if tier_order is None:
+            return False
+        if u in tier_order and v in tier_order:
+            return int(tier_order[u]) > int(tier_order[v])
+        return False
+
     undirected_set: set[tuple[str, str]] = {
         _canonical_pair(u, v) for u, v in skeleton.edges()
     }
+    directed_set: set[tuple[str, str]] = set()
+    conflicted_set: set[tuple[str, str]] = set()
+
+    if tier_order is not None:
+        for u, v in sorted(undirected_set):
+            if u in tier_order and v in tier_order:
+                tu, tv = int(tier_order[u]), int(tier_order[v])
+                if tu < tv:
+                    undirected_set.remove(_canonical_pair(u, v))
+                    directed_set.add((u, v))
+                elif tv < tu:
+                    undirected_set.remove(_canonical_pair(u, v))
+                    directed_set.add((v, u))
+
     proposed_orientations: set[tuple[str, str]] = set()
 
     for z in variables:
@@ -362,11 +397,10 @@ def discover_causal_structure(
             pair_xy = _canonical_pair(x, y)
             sepset_xy = sepsets.get(pair_xy, ())
             if z not in sepset_xy:
-                proposed_orientations.add((x, z))
-                proposed_orientations.add((y, z))
-
-    directed_set: set[tuple[str, str]] = set()
-    conflicted_set: set[tuple[str, str]] = set()
+                if not _violates_tier(x, z):
+                    proposed_orientations.add((x, z))
+                if not _violates_tier(y, z):
+                    proposed_orientations.add((y, z))
 
     for u, v in sorted(proposed_orientations):
         pair = _canonical_pair(u, v)
@@ -416,7 +450,7 @@ def discover_causal_structure(
                     not is_adjacent(c, d) for c, d in combinations(r3_candidates, 2)
                 )
 
-                if r1_triggered or r2_triggered or r3_triggered:
+                if (r1_triggered or r2_triggered or r3_triggered) and not _violates_tier(a, b):
                     new_proposals.add((a, b))
 
         for a, b in sorted(new_proposals):
@@ -463,8 +497,16 @@ def discover_causal_structure(
     )
 
     assumptions, limitations = _assumptions_and_limitations(test_name)
+    algo_label = "PC-Stable (Colombo & Maathuis, 2014) + Meek R1-R3"
+    if tier_order is not None:
+        algo_label += " + Domain Tier Constraints"
+        assumptions = assumptions + (
+            "Domain tier ordering (Meek, 1995 background knowledge): edges from higher-tier "
+            "outcomes to lower-tier exogenous factors are forbidden; same-tier edges remain data-driven.",
+        )
+
     metadata = DiscoveryMetadata(
-        algorithm="PC-Stable (Colombo & Maathuis, 2014) + Meek R1-R3",
+        algorithm=algo_label,
         independence_test=test_name,
         alpha=alpha,
         max_cond_set_size=max_cond_set_size,
