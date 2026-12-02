@@ -594,7 +594,11 @@ def create_app() -> FastAPI:
 
     @app.post("/api/interventions/compare")
     def compare_intervention_scenarios(req: CompareInterventionsRequest) -> dict[str, Any]:
-        scenarios = req.scenarios or DEFAULT_RECOMMENDATION_SCENARIOS
+        scenarios = (
+            DEFAULT_RECOMMENDATION_SCENARIOS
+            if req.scenarios is None
+            else req.scenarios
+        )
         try:
             comp = compare_interventions(
                 scenarios,

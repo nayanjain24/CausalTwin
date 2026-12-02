@@ -70,8 +70,10 @@ python3 -m http.server 3000 --directory dashboard
 - [Causal Discovery](docs/CAUSAL_DISCOVERY.md) — PC-Stable observational discovery, Meek orientation rules, and post-hoc evaluation.
 - [Intervention Engine](docs/INTERVENTION_ENGINE.md) — Reference SCM `do(X = x)` interventions, ATE, risk reduction, and paired bootstrap CIs.
 - [Integration Audit Report](docs/INTEGRATION_AUDIT_REPORT.md) — Full project integration audit, verification results, and remaining limitations.
+- [Benchmark Report](docs/BENCHMARK_REPORT.md) — Reproducible causal discovery, CI coverage, counterfactual consistency, prediction, and performance benchmarks.
+- [Demo Guide](docs/DEMO_GUIDE.md) — Startup commands, walkthrough checklist, and three reproducible industrial demonstration scenarios.
+- [Known Limitations](docs/KNOWN_LIMITATIONS.md) — Documented scientific, statistical, and engineering limitations.
 
 ## Current Status
 
-- **Implemented & Verified:** Synthetic industrial SCM data generator & schema validation (`backend/data`), reference DAG & validation (`backend/causal/graph.py`, `backend/causal/validation.py`), observational PC-Stable causal discovery (`backend/causal/independence.py`, `backend/causal/discovery.py`), `do(X = x)` intervention & ATE/bootstrap CI engine (`backend/causal/intervention.py`, `backend/causal/effects.py`), Pearl 3-step unit-level counterfactual engine (`backend/causal/counterfactual.py`), failure diagnosis & recommendation engine (`backend/causal/diagnosis.py`), FastAPI REST API (`backend/api`), and interactive Plotly dashboard (`dashboard/`).
-- **Not Yet Implemented (Planned):** Experimental benchmark harnesses (`backend/experiments`).
+All core milestones (data pipeline, reference DAG, PC-Stable causal discovery, reference-SCM `do(X = x)` interventions, ATE & paired bootstrap CIs, Pearl 3-step counterfactuals, failure diagnosis & recommendations, FastAPI backend, interactive Plotly dashboard, and reproducible benchmarks/demos in `backend/experiments`) are implemented and verified.

@@ -172,6 +172,9 @@ def _rank_partial_correlation(
     x = stats.rankdata(df[var_a].to_numpy(dtype=np.float64))
     y = stats.rankdata(df[var_b].to_numpy(dtype=np.float64))
 
+    if float(np.ptp(x)) <= 1e-12 or float(np.ptp(y)) <= 1e-12:
+        return 0.0, 1.0
+
     if k == 0:
         res = stats.spearmanr(x, y)
         r = float(res.statistic) if np.isfinite(res.statistic) else 0.0
