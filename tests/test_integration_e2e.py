@@ -234,3 +234,73 @@ def test_regression_discovery_and_effects_input_guards() -> None:
         )
     with pytest.raises(InterventionError, match="finite"):
         compute_observational_conditional_failure_rate(df, "temperature", float("nan"), 2.0)
+
+
+def test_b03_unified_scm_equations_parity_across_intervention_counterfactual_and_diagnosis() -> None:
+    """B-03: Authoritative SCM mean/logit functions match IndustrialSCM, counterfactual, and diagnosis exactly."""
+    from backend.causal.counterfactual import run_counterfactual
+    from backend.causal.diagnosis import diagnose_machine
+    from backend.causal.intervention import (
+        ExogenousState,
+        compute_failure_logit_components,
+        compute_lubrication_mean,
+        compute_structural_failure_logit,
+        compute_temperature_mean,
+        compute_vibration_mean,
+    )
+
+    n = 10
+    zeros = np.zeros(n, dtype=np.float64)
+    exo_zero = ExogenousState(
+        n_samples=n,
+        seed=1,
+        machine_age=np.linspace(2.0, 18.0, n),
+        maintenance_quality=np.linspace(0.2, 0.9, n),
+        operating_pressure=np.linspace(3.0, 10.0, n),
+        lub_noise=zeros,
+        vib_noise=zeros,
+        temp_noise=zeros,
+        fail_noise=zeros,
+        fail_uniform=np.full(n, 0.5, dtype=np.float64),
+    )
+    scm = IndustrialSCM()
+    sim = scm.simulate(exo_zero, interventions=None)
+
+    expected_lub = np.clip(
+        compute_lubrication_mean(exo_zero.machine_age, exo_zero.maintenance_quality, exo_zero.operating_pressure),
+        0.05,
+        1.0,
+    )
+    expected_vib = np.clip(
+        compute_vibration_mean(exo_zero.machine_age, expected_lub, exo_zero.operating_pressure, exo_zero.maintenance_quality),
+        0.1,
+        25.0,
+    )
+    expected_temp = np.clip(
+        compute_temperature_mean(exo_zero.operating_pressure, expected_lub, expected_vib, exo_zero.machine_age),
+        20.0,
+        150.0,
+    )
+    np.testing.assert_allclose(sim.df["lubrication_level"].to_numpy(), expected_lub, atol=1e-12)
+    np.testing.assert_allclose(sim.df["vibration"].to_numpy(), expected_vib, atol=1e-12)
+    np.testing.assert_allclose(sim.df["temperature"].to_numpy(), expected_temp, atol=1e-12)
+
+    # Check logit components parity with diagnose_machine and counterfactual identity
+    row = {col: float(sim.df.iloc[5][col]) for col in REQUIRED_COLUMNS}
+    comps = compute_failure_logit_components(
+        row["temperature"], row["vibration"], row["operating_pressure"], row["lubrication_level"], row["machine_age"]
+    )
+    total = float(
+        compute_structural_failure_logit(
+            row["temperature"], row["vibration"], row["operating_pressure"], row["lubrication_level"], row["machine_age"]
+        )
+    )
+    assert sum(float(v) for v in comps.values()) + scm.failure_intercept == pytest.approx(total, abs=1e-12)
+
+    diag = diagnose_machine(row)
+    for k, v in comps.items():
+        assert diag.logit_contributions[k] == pytest.approx(float(v), abs=1e-12)
+
+    cf_id = run_counterfactual(row, {"lubrication_level": row["lubrication_level"]}, n_mc_samples=300, seed=42)
+    assert max(abs(d) for d in cf_id.sensor_deltas.values()) < 1e-12
+

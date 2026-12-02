@@ -8,20 +8,25 @@ intervention, Pearl 3-step counterfactual, and failure diagnosis modules.
 from __future__ import annotations
 
 import io
+import logging
+import os
+import re
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend import __version__
 from backend.api.schemas import (
+    MAX_CSV_UPLOAD_ROWS,
     ColumnSpecSchema,
     CompareInterventionsRequest,
     CounterfactualRequest,
@@ -31,6 +36,8 @@ from backend.api.schemas import (
     RecommendationsRequest,
     UploadCsvRequest,
 )
+from backend.api.store import CausalTwinStore
+from backend.api.v1 import build_v1_router
 from backend.causal.counterfactual import run_counterfactual
 from backend.causal.diagnosis import (
     DEFAULT_RECOMMENDATION_SCENARIOS,
@@ -73,11 +80,51 @@ from backend.data.schema import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DASHBOARD_DIR = PROJECT_ROOT / "dashboard"
+LOGGER = logging.getLogger(__name__)
+
+DEFAULT_CORS_ORIGINS: tuple[str, ...] = (
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    "http://127.0.0.1:3000",
+    "http://localhost:3000",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+)
+
+
+def _get_allowed_origins() -> list[str]:
+    """Return configured CORS origins from ``CAUSALTWIN_CORS_ORIGINS`` or local defaults."""
+    raw = os.environ.get("CAUSALTWIN_CORS_ORIGINS", "").strip()
+    if raw:
+        origins = [item.strip() for item in raw.split(",") if item.strip()]
+        if origins:
+            return origins
+    return list(DEFAULT_CORS_ORIGINS)
+
+
+def _sanitize_filename(filename: str) -> str:
+    """Return a safe basename restricted to [A-Za-z0-9._-] without path traversal."""
+    base = Path(filename.replace("\\", "/")).name
+    cleaned = re.sub(r"[^A-Za-z0-9._-]", "_", base).strip("._")
+    return cleaned[:128] if cleaned else "uploaded.csv"
+
+
+@dataclass(frozen=True)
+class SessionSnapshot:
+    """Immutable point-in-time view of ``SessionState`` for thread-safe request handling."""
+
+    df: pd.DataFrame | None
+    source_label: str | None
+    seed: int | None
+    loaded_at: str | None
+    last_discovery_at: str | None
+    last_intervention_at: str | None
+    last_counterfactual_at: str | None
 
 
 @dataclass
 class SessionState:
-    """In-memory active dataset and latest analysis timestamps for the API session."""
+    """Thread-safe in-memory active dataset and analysis timestamps (single-worker mode)."""
 
     df: pd.DataFrame | None = None
     source_label: str | None = None
@@ -87,6 +134,45 @@ class SessionState:
     last_intervention_at: str | None = None
     last_counterfactual_at: str | None = None
     extra_notes: dict[str, Any] = field(default_factory=dict)
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+
+    def snapshot(self) -> SessionSnapshot:
+        """Capture an atomic, consistent point-in-time snapshot of session state."""
+        with self._lock:
+            return SessionSnapshot(
+                df=self.df,
+                source_label=self.source_label,
+                seed=self.seed,
+                loaded_at=self.loaded_at,
+                last_discovery_at=self.last_discovery_at,
+                last_intervention_at=self.last_intervention_at,
+                last_counterfactual_at=self.last_counterfactual_at,
+            )
+
+    def set_dataset(
+        self,
+        df: pd.DataFrame,
+        *,
+        source_label: str,
+        seed: int | None,
+        loaded_at: str,
+    ) -> SessionSnapshot:
+        """Atomically replace the active dataset and its metadata."""
+        with self._lock:
+            self.df = df
+            self.source_label = source_label
+            self.seed = seed
+            self.loaded_at = loaded_at
+            return self.snapshot()
+
+    def mark_timestamp(
+        self,
+        field_name: Literal["last_discovery_at", "last_intervention_at", "last_counterfactual_at"],
+        timestamp: str,
+    ) -> None:
+        """Atomically update an analysis timestamp."""
+        with self._lock:
+            setattr(self, field_name, timestamp)
 
 
 def _utc_now() -> str:
@@ -200,12 +286,13 @@ def _serialize_effect(eff: Any) -> dict[str, Any]:
 
 
 def _require_dataset(state: SessionState) -> pd.DataFrame:
-    if state.df is None:
+    snap = state.snapshot()
+    if snap.df is None:
         raise HTTPException(
             status_code=400,
             detail="No dataset loaded. Generate a synthetic dataset or upload a validated CSV in Data Analysis first.",
         )
-    return state.df
+    return snap.df
 
 
 def create_app() -> FastAPI:
@@ -218,28 +305,32 @@ def create_app() -> FastAPI:
 
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=_get_allowed_origins(),
         allow_credentials=False,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept"],
     )
 
     state = SessionState()
     app.state.session = state
+    store = CausalTwinStore()
+    app.state.store = store
+    app.include_router(build_v1_router(store))
 
     @app.get("/api/health")
     def health() -> dict[str, Any]:
+        snap = state.snapshot()
         return {
             "status": "ok",
             "service": "CausalTwin API",
             "version": __version__,
-            "has_dataset": state.df is not None,
-            "dataset_rows": int(len(state.df)) if state.df is not None else 0,
-            "source_label": state.source_label,
-            "loaded_at": state.loaded_at,
-            "last_discovery_at": state.last_discovery_at,
-            "last_intervention_at": state.last_intervention_at,
-            "last_counterfactual_at": state.last_counterfactual_at,
+            "has_dataset": snap.df is not None,
+            "dataset_rows": int(len(snap.df)) if snap.df is not None else 0,
+            "source_label": snap.source_label,
+            "loaded_at": snap.loaded_at,
+            "last_discovery_at": snap.last_discovery_at,
+            "last_intervention_at": snap.last_intervention_at,
+            "last_counterfactual_at": snap.last_counterfactual_at,
         }
 
     @app.get("/api/schema")
@@ -264,25 +355,26 @@ def create_app() -> FastAPI:
 
     @app.get("/api/overview")
     def get_overview() -> dict[str, Any]:
-        if state.df is None:
+        snap = state.snapshot()
+        if snap.df is None:
             return {
                 "has_dataset": False,
                 "message": "No dataset loaded yet. Generate a synthetic fleet or upload a CSV dataset to begin analysis.",
                 "analysis_status": {
                     "dataset_loaded": False,
-                    "last_discovery_at": state.last_discovery_at,
-                    "last_intervention_at": state.last_intervention_at,
-                    "last_counterfactual_at": state.last_counterfactual_at,
+                    "last_discovery_at": snap.last_discovery_at,
+                    "last_intervention_at": snap.last_intervention_at,
+                    "last_counterfactual_at": snap.last_counterfactual_at,
                 },
             }
 
         summary = _dataset_summary(
-            state.df,
-            state.source_label or "active_dataset",
-            state.loaded_at or _utc_now(),
-            state.seed,
+            snap.df,
+            snap.source_label or "active_dataset",
+            snap.loaded_at or _utc_now(),
+            snap.seed,
         )
-        diag = diagnose_failure_drivers(state.df, top_k_alerts=10)
+        diag = diagnose_failure_drivers(snap.df, top_k_alerts=10)
         summary["high_risk_alerts"] = [
             {
                 "row_index": a.row_index,
@@ -302,11 +394,11 @@ def create_app() -> FastAPI:
         ]
         summary["analysis_status"] = {
             "dataset_loaded": True,
-            "source_label": state.source_label,
-            "loaded_at": state.loaded_at,
-            "last_discovery_at": state.last_discovery_at,
-            "last_intervention_at": state.last_intervention_at,
-            "last_counterfactual_at": state.last_counterfactual_at,
+            "source_label": snap.source_label,
+            "loaded_at": snap.loaded_at,
+            "last_discovery_at": snap.last_discovery_at,
+            "last_intervention_at": snap.last_intervention_at,
+            "last_counterfactual_at": snap.last_counterfactual_at,
         }
         return summary
 
@@ -323,23 +415,42 @@ def create_app() -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         now = _utc_now()
-        state.df = df
-        state.source_label = f"Synthetic Industrial SCM (n={req.n_samples}, seed={req.seed})"
-        state.seed = req.seed
-        state.loaded_at = now
+        source_label = f"Synthetic Industrial SCM (n={req.n_samples}, seed={req.seed})"
+        state.set_dataset(df, source_label=source_label, seed=req.seed, loaded_at=now)
 
         return {
             "status": "validated",
-            "summary": _dataset_summary(df, state.source_label, now, req.seed),
+            "summary": _dataset_summary(df, source_label, now, req.seed),
             "preview": _preview_rows(df, offset=0, limit=25),
         }
 
     @app.post("/api/data/upload")
     def upload_csv(req: UploadCsvRequest) -> dict[str, Any]:
+        if "\x00" in req.csv_content:
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid CSV content: binary or NUL bytes are not supported.",
+            )
+        if not req.csv_content.strip():
+            raise HTTPException(
+                status_code=400,
+                detail="Invalid CSV content: file is empty.",
+            )
+
         try:
             df = pd.read_csv(io.StringIO(req.csv_content))
         except Exception as exc:
-            raise HTTPException(status_code=400, detail=f"Failed to parse CSV: {exc}") from exc
+            LOGGER.warning("CSV upload parse error: %s", exc)
+            raise HTTPException(
+                status_code=400,
+                detail="Failed to parse CSV: ensure the file is valid UTF-8 comma-separated text with a header row.",
+            ) from exc
+
+        if len(df) > MAX_CSV_UPLOAD_ROWS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Dataset exceeds maximum supported row limit ({MAX_CSV_UPLOAD_ROWS:,} rows).",
+            )
 
         # Reorder columns if all required columns are present in a different order
         if set(df.columns) == set(REQUIRED_COLUMNS):
@@ -350,15 +461,14 @@ def create_app() -> FastAPI:
         except DatasetValidationError as exc:
             raise HTTPException(status_code=400, detail=f"Dataset validation failed: {exc}") from exc
 
+        safe_name = _sanitize_filename(req.filename)
         now = _utc_now()
-        state.df = df
-        state.source_label = f"Uploaded CSV ({req.filename}, n={len(df)})"
-        state.seed = None
-        state.loaded_at = now
+        source_label = f"Uploaded CSV ({safe_name}, n={len(df)})"
+        state.set_dataset(df, source_label=source_label, seed=None, loaded_at=now)
 
         return {
             "status": "validated",
-            "summary": _dataset_summary(df, state.source_label, now, None),
+            "summary": _dataset_summary(df, source_label, now, None),
             "preview": _preview_rows(df, offset=0, limit=25),
         }
 
@@ -403,8 +513,9 @@ def create_app() -> FastAPI:
         graph: CausalGraph = build_reference_causal_graph()
         explanations = graph.explain_all()
         consistency_data = None
-        if state.df is not None:
-            report = check_ground_truth_consistency(state.df, graph)
+        snap = state.snapshot()
+        if snap.df is not None:
+            report = check_ground_truth_consistency(snap.df, graph)
             consistency_data = {
                 "sample_size": report.sample_size,
                 "all_roots_approximately_independent": report.all_roots_approximately_independent,
@@ -452,7 +563,7 @@ def create_app() -> FastAPI:
         except (CausalDiscoveryError, IndependenceTestError, DatasetValidationError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        state.last_discovery_at = _utc_now()
+        state.mark_timestamp("last_discovery_at", _utc_now())
         uncertain_pairs = {(min(u, v), max(u, v)) for u, v in result.uncertain_edges}
         conflicted_pairs = {(min(u, v), max(u, v)) for u, v in result.conflicted_edges}
 
@@ -595,13 +706,14 @@ def create_app() -> FastAPI:
 
         # Optional observational contrast for single-variable interventions if dataset is loaded
         observational_contrast = None
-        if state.df is not None and len(validated) == 1:
+        snap = state.snapshot()
+        if snap.df is not None and len(validated) == 1:
             var, val = next(iter(validated.items()))
             spec_range = next(s.max_value - s.min_value for s in DATASET_SCHEMA if s.name == var)
             tol = max(spec_range * 0.04, 0.05)
             try:
                 obs_rate, obs_n = compute_observational_conditional_failure_rate(
-                    state.df, var, val, tol
+                    snap.df, var, val, tol
                 )
                 observational_contrast = {
                     "variable": var,
@@ -617,7 +729,7 @@ def create_app() -> FastAPI:
             except InterventionError:
                 observational_contrast = None
 
-        state.last_intervention_at = _utc_now()
+        state.mark_timestamp("last_intervention_at", _utc_now())
         payload = _serialize_effect(effect)
         payload["mutilated_edges"] = [[e.source, e.target] for e in mutilated.edges]
         payload["observational_contrast"] = observational_contrast
@@ -640,7 +752,7 @@ def create_app() -> FastAPI:
         except InterventionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        state.last_intervention_at = _utc_now()
+        state.mark_timestamp("last_intervention_at", _utc_now())
         return {
             "n_samples": comp.n_samples,
             "seed": comp.seed,
@@ -679,7 +791,7 @@ def create_app() -> FastAPI:
         except InterventionError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        state.last_counterfactual_at = _utc_now()
+        state.mark_timestamp("last_counterfactual_at", _utc_now())
         return {
             "row_index": row_idx,
             "model_source": cf.model_source,

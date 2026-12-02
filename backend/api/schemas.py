@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Final, Literal
 
 from pydantic import BaseModel, Field
 
 from backend.data.schema import DEFAULT_FAILURE_INTERCEPT, DEFAULT_SEED
+
+MAX_CSV_UPLOAD_CHARS: Final[int] = 10_000_000  # ~10 MB UTF-8 CSV payload cap
+MAX_CSV_UPLOAD_ROWS: Final[int] = 50_000
 
 
 class ColumnSpecSchema(BaseModel):
@@ -26,8 +29,8 @@ class GenerateDatasetRequest(BaseModel):
 
 
 class UploadCsvRequest(BaseModel):
-    csv_content: str = Field(..., min_length=1)
-    filename: str = Field(default="uploaded.csv")
+    csv_content: str = Field(..., min_length=1, max_length=MAX_CSV_UPLOAD_CHARS)
+    filename: str = Field(default="uploaded.csv", min_length=1, max_length=128)
 
 
 class DiscoveryRequest(BaseModel):

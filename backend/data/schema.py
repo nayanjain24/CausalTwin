@@ -87,6 +87,12 @@ DEFAULT_SEED: Final[int] = 42
 DEFAULT_FAILURE_INTERCEPT: Final[float] = -1.65
 
 
+def _sigmoid(x: np.ndarray) -> np.ndarray:
+    """Numerically stable logistic sigmoid function."""
+    clipped = np.clip(x, -60.0, 60.0)
+    return 1.0 / (1.0 + np.exp(-clipped))
+
+
 class DatasetValidationError(ValueError):
     """Raised when an industrial telemetry DataFrame violates the CausalTwin schema."""
 

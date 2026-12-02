@@ -26,6 +26,7 @@ def _asgi_request(
     method: str,
     url_path: str,
     payload: dict[str, Any] | None = None,
+    extra_headers: list[tuple[bytes, bytes]] | None = None,
 ) -> tuple[int, bytes, dict[str, str]]:
     """Invoke a FastAPI ASGI app in-process without requiring httpx or socket binding."""
     parsed = urlsplit(url_path)
@@ -34,6 +35,8 @@ def _asgi_request(
     if payload is not None:
         headers.append((b"content-type", b"application/json"))
         headers.append((b"content-length", str(len(body_bytes)).encode("ascii")))
+    if extra_headers:
+        headers.extend(extra_headers)
 
     scope = {
         "type": "http",
@@ -329,4 +332,149 @@ def test_tier_constrained_discovery_preserves_skeleton_and_prevents_backward_edg
     ev_tier = evaluate_discovery_against_ground_truth(tiered, ref)
     assert ev_tier.orientation_accuracy is not None and ev_unc.orientation_accuracy is not None
     assert ev_tier.orientation_accuracy >= ev_unc.orientation_accuracy
+
+
+def test_b01_cors_allows_local_and_configured_origins_and_blocks_untrusted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-01: Default CORS allows local dev origins, handles OPTIONS preflight, and rejects untrusted origins."""
+    monkeypatch.delenv("CAUSALTWIN_CORS_ORIGINS", raising=False)
+    app = create_app()
+
+    # Allowed local origin + OPTIONS preflight
+    status, _, headers = _asgi_request(
+        app,
+        "OPTIONS",
+        "/api/health",
+        extra_headers=[
+            (b"origin", b"http://127.0.0.1:3000"),
+            (b"access-control-request-method", b"POST"),
+            (b"access-control-request-headers", b"Content-Type"),
+        ],
+    )
+    assert status == 200
+    assert headers.get("access-control-allow-origin") == "http://127.0.0.1:3000"
+
+    # Disallowed arbitrary external origin must not receive ACAO header
+    status_bad, _, headers_bad = _asgi_request(
+        app,
+        "GET",
+        "/api/health",
+        extra_headers=[(b"origin", b"https://untrusted.example")],
+    )
+    assert status_bad == 200
+    assert "access-control-allow-origin" not in headers_bad
+
+    # Custom configured origin via CAUSALTWIN_CORS_ORIGINS
+    monkeypatch.setenv("CAUSALTWIN_CORS_ORIGINS", "https://demo.internal.example")
+    custom_app = create_app()
+    status_cfg, _, headers_cfg = _asgi_request(
+        custom_app,
+        "GET",
+        "/api/health",
+        extra_headers=[(b"origin", b"https://demo.internal.example")],
+    )
+    assert status_cfg == 200
+    assert headers_cfg.get("access-control-allow-origin") == "https://demo.internal.example"
+
+
+def test_b02_csv_upload_security_limits_and_sanitized_errors() -> None:
+    """B-02: CSV upload rejects oversized, empty, NUL-byte, malformed, and path-traversal payloads safely."""
+    from backend.api.schemas import MAX_CSV_UPLOAD_CHARS
+
+    app = create_app()
+
+    # 1. Empty / whitespace-only CSV -> 422 / 400
+    st_empty, _ = _api_json(app, "POST", "/api/data/upload", {"csv_content": ""})
+    assert st_empty == 422
+    st_ws, err_ws = _api_json(app, "POST", "/api/data/upload", {"csv_content": "   \n  "})
+    assert st_ws == 400 and "empty" in err_ws["detail"].lower()
+
+    # 2. NUL byte / binary content -> 400
+    st_nul, err_nul = _api_json(app, "POST", "/api/data/upload", {"csv_content": "a,b\n1\x00,2\n"})
+    assert st_nul == 400 and "nul" in err_nul["detail"].lower()
+
+    # 3. Oversized payload (> MAX_CSV_UPLOAD_CHARS) -> 422 before pandas parses
+    st_big, _ = _api_json(
+        app,
+        "POST",
+        "/api/data/upload",
+        {"csv_content": "a" * (MAX_CSV_UPLOAD_CHARS + 10)},
+    )
+    assert st_big == 422
+
+    # 4. Malformed CSV returns sanitized error without leaking pandas internals
+    st_mal, err_mal = _api_json(
+        app,
+        "POST",
+        "/api/data/upload",
+        {"csv_content": 'temperature,vibration\n"unclosed quote,1,2,3\n4,5'},
+    )
+    assert st_mal == 400
+    assert "Failed to parse CSV:" in err_mal["detail"]
+    assert "ParserError" not in err_mal["detail"] and "Error tokenizing" not in err_mal["detail"]
+
+    # 5. Path-traversal filename sanitized in source_label on valid upload
+    df_valid = generate_industrial_dataset(n_samples=50, seed=42)
+    st_ok, res_ok = _api_json(
+        app,
+        "POST",
+        "/api/data/upload",
+        {"csv_content": df_valid.to_csv(index=False), "filename": "../../etc/evil.csv"},
+    )
+    assert st_ok == 200
+    assert ".." not in res_ok["summary"]["source_label"]
+    assert "/" not in res_ok["summary"]["source_label"]
+    assert "evil.csv" in res_ok["summary"]["source_label"]
+
+
+def test_b04_session_state_thread_safety_and_counterfactual_repeatability() -> None:
+    """B-04: Concurrent requests see consistent SessionSnapshots and counterfactuals are repeatable."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    app = create_app()
+    st, _ = _api_json(app, "POST", "/api/data/generate", {"n_samples": 300, "seed": 42})
+    assert st == 200
+
+    # Repeatability of identical counterfactual requests
+    st1, cf1 = _api_json(
+        app,
+        "POST",
+        "/api/counterfactual",
+        {"row_index": 0, "interventions": {"lubrication_level": 0.9}, "n_mc_samples": 400, "seed": 42},
+    )
+    st2, cf2 = _api_json(
+        app,
+        "POST",
+        "/api/counterfactual",
+        {"row_index": 0, "interventions": {"lubrication_level": 0.9}, "n_mc_samples": 400, "seed": 42},
+    )
+    assert st1 == 200 and st2 == 200
+    assert cf1["counterfactual_failure_prob"] == cf2["counterfactual_failure_prob"]
+    assert cf1["sensor_deltas"] == cf2["sensor_deltas"]
+
+    # Concurrent mixed reads/writes across 8 threads must produce zero 500s or torn source_label/n_samples
+    def worker(idx: int) -> None:
+        if idx % 3 == 0:
+            n = 200 if (idx % 2 == 0) else 350
+            code, body = _api_json(app, "POST", "/api/data/generate", {"n_samples": n, "seed": 42 + idx})
+            assert code == 200
+            assert f"n={n}" in body["summary"]["source_label"]
+        elif idx % 3 == 1:
+            code, body = _api_json(app, "GET", "/api/health")
+            assert code == 200
+            if body["has_dataset"]:
+                assert f"n={body['dataset_rows']}" in body["source_label"]
+        else:
+            code, body = _api_json(
+                app,
+                "POST",
+                "/api/counterfactual",
+                {"row_index": 0, "interventions": {"temperature": 65.0}, "n_mc_samples": 300, "seed": 42},
+            )
+            assert code == 200 and body["counterfactual"]["temperature"] == 65.0
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(worker, range(24)))
+
 

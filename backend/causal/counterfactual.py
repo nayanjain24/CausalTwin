@@ -23,6 +23,10 @@ from backend.causal.intervention import (
     IndustrialSCM,
     InterventionError,
     _sigmoid,
+    compute_lubrication_mean,
+    compute_structural_failure_logit,
+    compute_temperature_mean,
+    compute_vibration_mean,
     validate_interventions,
 )
 from backend.data.schema import DEFAULT_FAILURE_INTERCEPT, REQUIRED_COLUMNS, SCHEMA_BY_NAME
@@ -64,56 +68,15 @@ class CounterfactualResult:
 
 
 def _compute_lub_mean(age: float, maint: float, press: float) -> float:
-    return (
-        0.32
-        + 0.58 * maint
-        - 0.14 * float(np.power(age / 20.0, 1.5))
-        - 0.012 * (press - 6.0)
-    )
+    return float(compute_lubrication_mean(age, maint, press))
 
 
 def _compute_vib_mean(age: float, lub: float, press: float, maint: float) -> float:
-    return (
-        1.20
-        + 2.60 * float(np.square(age / 20.0))
-        + 4.80 * float(np.exp(-3.80 * lub))
-        + 0.35 * (press - 4.0)
-        - 1.10 * maint
-        + 0.18 * (1.0 - lub) * press
-    )
+    return float(compute_vibration_mean(age, lub, press, maint))
 
 
 def _compute_temp_mean(press: float, lub: float, vib: float, age: float) -> float:
-    return (
-        42.0
-        + 3.20 * press
-        + 28.0 * float(np.square(1.0 - lub))
-        + 2.80 * vib
-        + 0.45 * age
-        + 1.40 * (1.0 - lub) * press
-    )
-
-
-def compute_structural_failure_logit(
-    temperature: float | np.ndarray,
-    vibration: float | np.ndarray,
-    operating_pressure: float | np.ndarray,
-    lubrication_level: float | np.ndarray,
-    machine_age: float | np.ndarray,
-    *,
-    failure_intercept: float = DEFAULT_FAILURE_INTERCEPT,
-) -> float | np.ndarray:
-    """Compute the deterministic structural failure logit (excluding eps_F)."""
-    return (
-        failure_intercept
-        + 0.085 * (temperature - 90.0)
-        + 0.0022 * np.square(np.maximum(0.0, temperature - 95.0))
-        + 0.45 * (vibration - 4.5)
-        + 0.08 * np.square(np.maximum(0.0, vibration - 5.5))
-        + 0.25 * np.maximum(0.0, operating_pressure - 8.5)
-        + 2.20 * np.maximum(0.0, 0.35 - lubrication_level)
-        + 0.05 * (machine_age - 10.0)
-    )
+    return float(compute_temperature_mean(press, lub, vib, age))
 
 
 def _validate_observation(observation: Mapping[str, float]) -> dict[str, float]:

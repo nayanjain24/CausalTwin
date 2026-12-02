@@ -29,6 +29,7 @@ from backend.data.schema import (
     DEFAULT_SEED,
     REQUIRED_COLUMNS,
     SCHEMA_BY_NAME,
+    _sigmoid,
     validate_dataset,
 )
 
@@ -41,10 +42,98 @@ INTERVENABLE_VARIABLES: Final[tuple[str, ...]] = (
 )
 
 
-def _sigmoid(x: np.ndarray) -> np.ndarray:
-    """Numerically stable logistic sigmoid function."""
-    clipped = np.clip(x, -60.0, 60.0)
-    return 1.0 / (1.0 + np.exp(-clipped))
+def compute_lubrication_mean(
+    machine_age: float | np.ndarray,
+    maintenance_quality: float | np.ndarray,
+    operating_pressure: float | np.ndarray,
+) -> float | np.ndarray:
+    """Authoritative deterministic mean equation for ``lubrication_level``."""
+    return (
+        0.32
+        + 0.58 * maintenance_quality
+        - 0.14 * np.power(machine_age / 20.0, 1.5)
+        - 0.012 * (operating_pressure - 6.0)
+    )
+
+
+def compute_vibration_mean(
+    machine_age: float | np.ndarray,
+    lubrication_level: float | np.ndarray,
+    operating_pressure: float | np.ndarray,
+    maintenance_quality: float | np.ndarray,
+) -> float | np.ndarray:
+    """Authoritative deterministic mean equation for ``vibration``."""
+    return (
+        1.20
+        + 2.60 * np.square(machine_age / 20.0)
+        + 4.80 * np.exp(-3.80 * lubrication_level)
+        + 0.35 * (operating_pressure - 4.0)
+        - 1.10 * maintenance_quality
+        + 0.18 * (1.0 - lubrication_level) * operating_pressure
+    )
+
+
+def compute_temperature_mean(
+    operating_pressure: float | np.ndarray,
+    lubrication_level: float | np.ndarray,
+    vibration: float | np.ndarray,
+    machine_age: float | np.ndarray,
+) -> float | np.ndarray:
+    """Authoritative deterministic mean equation for ``temperature``."""
+    return (
+        42.0
+        + 3.20 * operating_pressure
+        + 28.0 * np.square(1.0 - lubrication_level)
+        + 2.80 * vibration
+        + 0.45 * machine_age
+        + 1.40 * (1.0 - lubrication_level) * operating_pressure
+    )
+
+
+def compute_failure_logit_components(
+    temperature: float | np.ndarray,
+    vibration: float | np.ndarray,
+    operating_pressure: float | np.ndarray,
+    lubrication_level: float | np.ndarray,
+    machine_age: float | np.ndarray,
+) -> dict[str, float | np.ndarray]:
+    """Authoritative per-parent structural failure-logit contributions."""
+    return {
+        "temperature": (
+            0.085 * (temperature - 90.0)
+            + 0.0022 * np.square(np.maximum(0.0, temperature - 95.0))
+        ),
+        "vibration": (
+            0.45 * (vibration - 4.5)
+            + 0.08 * np.square(np.maximum(0.0, vibration - 5.5))
+        ),
+        "operating_pressure": 0.25 * np.maximum(0.0, operating_pressure - 8.5),
+        "lubrication_level": 2.20 * np.maximum(0.0, 0.35 - lubrication_level),
+        "machine_age": 0.05 * (machine_age - 10.0),
+    }
+
+
+def compute_structural_failure_logit(
+    temperature: float | np.ndarray,
+    vibration: float | np.ndarray,
+    operating_pressure: float | np.ndarray,
+    lubrication_level: float | np.ndarray,
+    machine_age: float | np.ndarray,
+    *,
+    failure_intercept: float = DEFAULT_FAILURE_INTERCEPT,
+) -> float | np.ndarray:
+    """Authoritative deterministic structural failure logit (excluding ``eps_F``)."""
+    terms = compute_failure_logit_components(
+        temperature, vibration, operating_pressure, lubrication_level, machine_age
+    )
+    return (
+        failure_intercept
+        + terms["temperature"]
+        + terms["vibration"]
+        + terms["operating_pressure"]
+        + terms["lubrication_level"]
+        + terms["machine_age"]
+    )
 
 
 class InterventionError(ValueError):
@@ -263,10 +352,7 @@ class IndustrialSCM:
         else:
             lub_spec = SCHEMA_BY_NAME["lubrication_level"]
             lubrication_level = np.clip(
-                0.32
-                + 0.58 * maintenance_quality
-                - 0.14 * np.power(machine_age / 20.0, 1.5)
-                - 0.012 * (operating_pressure - 6.0)
+                compute_lubrication_mean(machine_age, maintenance_quality, operating_pressure)
                 + exogenous_state.lub_noise,
                 lub_spec.min_value,
                 lub_spec.max_value,
@@ -278,12 +364,9 @@ class IndustrialSCM:
         else:
             vib_spec = SCHEMA_BY_NAME["vibration"]
             vibration = np.clip(
-                1.20
-                + 2.60 * np.square(machine_age / 20.0)
-                + 4.80 * np.exp(-3.80 * lubrication_level)
-                + 0.35 * (operating_pressure - 4.0)
-                - 1.10 * maintenance_quality
-                + 0.18 * (1.0 - lubrication_level) * operating_pressure
+                compute_vibration_mean(
+                    machine_age, lubrication_level, operating_pressure, maintenance_quality
+                )
                 + exogenous_state.vib_noise,
                 vib_spec.min_value,
                 vib_spec.max_value,
@@ -295,12 +378,9 @@ class IndustrialSCM:
         else:
             temp_spec = SCHEMA_BY_NAME["temperature"]
             temperature = np.clip(
-                42.0
-                + 3.20 * operating_pressure
-                + 28.0 * np.square(1.0 - lubrication_level)
-                + 2.80 * vibration
-                + 0.45 * machine_age
-                + 1.40 * (1.0 - lubrication_level) * operating_pressure
+                compute_temperature_mean(
+                    operating_pressure, lubrication_level, vibration, machine_age
+                )
                 + exogenous_state.temp_noise,
                 temp_spec.min_value,
                 temp_spec.max_value,
@@ -308,14 +388,14 @@ class IndustrialSCM:
 
         # 5. Failure probability & binary outcome
         failure_logit = (
-            self.failure_intercept
-            + 0.085 * (temperature - 90.0)
-            + 0.0022 * np.square(np.maximum(0.0, temperature - 95.0))
-            + 0.45 * (vibration - 4.5)
-            + 0.08 * np.square(np.maximum(0.0, vibration - 5.5))
-            + 0.25 * np.maximum(0.0, operating_pressure - 8.5)
-            + 2.20 * np.maximum(0.0, 0.35 - lubrication_level)
-            + 0.05 * (machine_age - 10.0)
+            compute_structural_failure_logit(
+                temperature,
+                vibration,
+                operating_pressure,
+                lubrication_level,
+                machine_age,
+                failure_intercept=self.failure_intercept,
+            )
             + exogenous_state.fail_noise
         )
         failure_prob = _sigmoid(failure_logit)

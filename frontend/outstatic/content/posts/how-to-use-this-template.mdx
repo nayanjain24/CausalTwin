@@ -1,0 +1,211 @@
+---
+title: "Using the Frontpedia Template with Outstatic"
+publishedAt: "2026-05-01T18:15:32.983Z"
+status: "published"
+author:
+  name: "Andre Vitorio"
+  picture: "https://avatars.githubusercontent.com/u/1417109?v=4"
+slug: "how-to-use-this-template"
+---
+
+Frontpedia uses [Outstatic](https://outstatic.com) to manage its content.
+
+After installing the project, you can edit content from the Outstatic dashboard inside your app.
+
+Open:
+
+```txt
+http://localhost:3000/outstatic
+```
+
+If your project is already deployed, open:
+
+```txt
+https://your-domain.com/outstatic
+```
+
+## Sign in to the dashboard
+
+When you first open `/outstatic`, you will see the Outstatic login screen.
+
+Use the recommended login flow:
+
+1. Click **Sign in with GitHub**.
+2. Follow the steps to create a free Outstatic account.
+3. Generate an API key for your project.
+4. Copy the API key.
+5. Add it to your `.env` or `.env.local` file:
+
+```bash
+OUTSTATIC_API_KEY=ost_******************************
+```
+
+6. Restart the dev server if needed.
+7. Go back to `/outstatic`.
+8. Refresh the page.
+9. Click **Sign in with GitHub** again.
+
+If everything is configured correctly, you will land in the Outstatic dashboard.
+
+From there, you can start creating and editing Frontpedia content.
+
+## Edit content
+
+Inside the Outstatic dashboard, you can manage the content used by the Frontpedia site.
+
+Use it to create and edit resources such as:
+
+- websites
+- frontend tools
+- design resources
+- learning links
+- inspiration references
+- curated collections
+
+Each item is stored as Markdown content in your GitHub repository.
+
+That means content changes are versioned in Git and can be deployed with the rest of the site.
+
+## Typical editing flow
+
+The usual workflow is:
+
+```txt
+Open /outstatic
+        ↓
+Sign in with GitHub
+        ↓
+Create or edit a resource
+        ↓
+Fill in the fields
+        ↓
+Save the content
+        ↓
+Publish or commit the changes
+        ↓
+Deploy the updated site
+```
+
+Use the dashboard for content updates.
+
+Use the codebase when you want to change the layout, design, components, or content model.
+
+## What to edit in Outstatic
+
+Use Outstatic for content changes, including:
+
+- resource titles
+- descriptions
+- URLs
+- categories
+- tags
+- images
+- preview content
+- published or draft status
+
+The exact fields depend on the collections configured in the Frontpedia project.
+
+If you want to change which fields appear in the dashboard, update the Outstatic collection configuration in the codebase.
+
+## Access the dashboard on a deployed site
+
+To use `/outstatic` from a production or preview deployment, make sure the deployed domain is allowed.
+
+In the Outstatic dashboard:
+
+1. Open **API Keys** from the sidebar.
+2. Add your deployed site URL as a **Callback Origin URL**.
+3. Make sure `OUTSTATIC_API_KEY` is set in your deployment environment variables.
+
+For Vercel, add the key in your project settings:
+
+```bash
+OUTSTATIC_API_KEY=ost_******************************
+```
+
+Then redeploy the project.
+
+After that, open:
+
+```txt
+https://your-domain.com/outstatic
+```
+
+and sign in again.
+
+## Optional features
+
+Frontpedia also includes optional features that can be enabled with environment variables.
+
+### Newsletter subscriptions
+
+To enable the newsletter subscription UI and `/subscribe` endpoint, add:
+
+```bash
+RESEND_API_KEY=
+RESEND_SEGMENT_ID=
+NEXT_PUBLIC_EMAIL_LIST_ENABLED=true
+```
+
+When `NEXT_PUBLIC_EMAIL_LIST_ENABLED` is not set, the subscribe UI is disabled.
+
+### Content submissions
+
+To enable content submissions and email notifications, add:
+
+```bash
+NEXT_PUBLIC_SUBMIT_CONTENT_ENABLED=true
+FROM_EMAIL=submissions@example.com
+OWNER_EMAIL=you@example.com
+RESEND_API_KEY=
+RESEND_SEGMENT_ID=
+```
+
+When `NEXT_PUBLIC_SUBMIT_CONTENT_ENABLED` is not set, the submit UI is disabled.
+
+### Analytics
+
+Frontpedia supports Google Analytics and Umami.
+
+For Google Analytics:
+
+```bash
+NEXT_PUBLIC_GA_TRACKING_ID=G-XXXXXXXXXX
+```
+
+For Umami:
+
+```bash
+NEXT_PUBLIC_UMAMI_WEBSITE_ID=
+NEXT_PUBLIC_UMAMI_HOST=
+NEXT_PUBLIC_UMAMI_HOST_URL=
+```
+
+If both are configured, Google Analytics is used first.
+
+## When to use code instead of the dashboard
+
+Use `/outstatic` for content.
+
+Edit the codebase when you want to change:
+
+- page layouts
+- resource card design
+- navigation
+- filters
+- styling
+- collection fields
+- custom components
+- integrations
+
+A good rule of thumb:
+
+```txt
+If you are changing what the site says, use Outstatic.
+If you are changing how the site works or looks, edit the code.
+```
+
+## Useful links
+
+- Outstatic docs: https://outstatic.com/docs
+- Using Outstatic for Markdown content: https://outstatic.com/docs/using-outstatic-for-markdown-content

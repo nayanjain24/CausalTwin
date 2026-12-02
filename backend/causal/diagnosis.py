@@ -15,13 +15,16 @@ from typing import Final, Mapping
 import numpy as np
 import pandas as pd
 
-from backend.causal.counterfactual import compute_structural_failure_logit
 from backend.causal.effects import (
     InterventionComparison,
     compare_interventions,
 )
 from backend.causal.graph import build_reference_causal_graph
-from backend.causal.intervention import _sigmoid
+from backend.causal.intervention import (
+    _sigmoid,
+    compute_failure_logit_components,
+    compute_structural_failure_logit,
+)
 from backend.causal.validation import _rank_partial_correlation
 from backend.data.schema import DEFAULT_FAILURE_INTERCEPT, REQUIRED_COLUMNS, validate_dataset
 
@@ -231,18 +234,13 @@ def diagnose_machine(
     maint = float(observation["maintenance_quality"])
     obs_fail = int(observation["failure"])
 
-    contributions: dict[str, float] = {
-        "temperature": float(
-            0.085 * (temp - 90.0) + 0.0022 * float(np.square(max(0.0, temp - 95.0)))
-        ),
-        "vibration": float(
-            0.45 * (vib - 4.5) + 0.08 * float(np.square(max(0.0, vib - 5.5)))
-        ),
-        "operating_pressure": float(0.25 * max(0.0, press - 8.5)),
-        "lubrication_level": float(2.20 * max(0.0, 0.35 - lub)),
-        "machine_age": float(0.05 * (age - 10.0)),
-    }
-    total_logit = failure_intercept + sum(contributions.values())
+    raw_components = compute_failure_logit_components(temp, vib, press, lub, age)
+    contributions: dict[str, float] = {k: float(v) for k, v in raw_components.items()}
+    total_logit = float(
+        compute_structural_failure_logit(
+            temp, vib, press, lub, age, failure_intercept=failure_intercept
+        )
+    )
     est_prob = float(_sigmoid(np.asarray([total_logit], dtype=np.float64))[0])
     risk_tier = _classify_risk_tier(est_prob)
     thresholds = _active_threshold_flags(observation)

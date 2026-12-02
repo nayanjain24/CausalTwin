@@ -17,6 +17,7 @@ from backend.data.schema import (
     DEFAULT_FAILURE_INTERCEPT,
     DEFAULT_SAMPLE_SIZE,
     DEFAULT_SEED,
+    _sigmoid,
 )
 
 __all__ = [
@@ -27,12 +28,6 @@ __all__ = [
     "_sigmoid",
     "generate_industrial_dataset",
 ]
-
-
-def _sigmoid(x: np.ndarray) -> np.ndarray:
-    """Numerically stable logistic sigmoid function."""
-    clipped = np.clip(x, -60.0, 60.0)
-    return 1.0 / (1.0 + np.exp(-clipped))
 
 
 @dataclass(frozen=True)

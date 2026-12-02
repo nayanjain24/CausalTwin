@@ -39,3 +39,10 @@ credentials.json
 *.log
 logs/
 tmp/
+
+# Next.js frontend build & dependencies
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+backend/storage/*.db
+backend/storage/*.db-*

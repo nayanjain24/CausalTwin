@@ -1,0 +1,45 @@
+{
+  "title": "people",
+  "type": "object",
+  "properties": {
+    "websiteUrl": {
+      "required": false,
+      "description": "Link to portfolio, etc...",
+      "fieldType": "String",
+      "dataType": "string",
+      "title": "Website URL"
+    },
+    "twitter": {
+      "required": false,
+      "description": "",
+      "fieldType": "String",
+      "dataType": "string",
+      "title": "Twitter"
+    },
+    "videoCover": {
+      "required": false,
+      "description": "Use video as document cover",
+      "fieldType": "String",
+      "dataType": "string",
+      "title": "videoCover"
+    },
+    "description": {
+      "fieldType": "Text",
+      "dataType": "string",
+      "title": "Description"
+    },
+    "coverImage": {
+      "fieldType": "Image",
+      "dataType": "image",
+      "title": "Cover Image"
+    },
+    "tags": {
+      "title": "Tags",
+      "description": "",
+      "required": false,
+      "fieldType": "Tags",
+      "dataType": "array",
+      "values": []
+    }
+  }
+}
